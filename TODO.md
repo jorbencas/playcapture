@@ -30,6 +30,7 @@
 - [x] **Fix blob cross-context (v1.4.6)**: quien crea el blob (offscreen/pestaña) llama `chrome.downloads.download` en SU contexto; pestaña engine se cierra al completar (no al iniciar); progreso de ensamblaje en `storage.session` → barra del popup
 - [x] **Fix barras v1.4.7**: ready-bar oculta mientras el ✓ de Completado siga en #dl-bar (sin doble barra); sin tope de 8s en `pc_progress` (re-encode no congela la barra); `pc_dl_job` en session → popup reabierto retoma la descarga; `ready-bar` arranca `hidden`; README con badges y sin referencias a hdfull-downloader
 - [x] **Barra única v1.4.8**: una sola `#main-bar` con prioridad dl > listez > detección (sin scan/ready/dl separadas); estados: esperando → Listo (verde) → descargando (azul, % real) → ✓ Completado → vuelve a Listo
+- [x] **MSE ámbar unificado v1.4.9**: con ≥ `MSE_MIN_SEGS` fragmentos el botón se habilita sin esperar `ended`; barra sigue ámbar («N fragmentos listos · descarga disponible»); botón/hint unificados (`Esperando más fragmentos…` / `waitMsg` compartido); verde «Listo» solo con reproducción completada
 
 ## Siguiente
 - [ ] HLS: cue sheets / ffmpeg opcional para discontinuidades en fMP4

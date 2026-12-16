@@ -429,10 +429,14 @@ function computeReadiness() {
     };
   }
 
-  // MSE / blobs: NO listo hasta terminar la reproducción (todos los fragmentos capturados)
+  // MSE / blobs:
+  // - fragmentos suficientes → descarga habilitada (ámbar unificado; no exige ended)
+  // - reproducción completada → verde «Listo»
+  // - aún faltan → ámbar de espera (barra y botón con el mismo mensaje)
   if (isMseSource || (!manifests.length && (hasMinSegs || totalSegs > 0))) {
+    const segs = mseStreamSegs || totalSegs;
+
     if (playbackDone && (hasMinSegs || totalSegs > 0)) {
-      const segs = mseStreamSegs || totalSegs;
       return {
         ready: true,
         label: "Listo para descargar",
@@ -459,35 +463,54 @@ function computeReadiness() {
       };
     }
 
-    // Duración conocida → barra = progreso real de reproducción
+    // Ámbar unificado: con Mín. fragmentos ya se puede descargar
+    if (hasMinSegs || totalSegs >= MSE_MIN_SEGS) {
+      const amberLabel = `${segs} fragmentos listos · descarga disponible`;
+      return {
+        ready: false,
+        label: amberLabel,
+        pct: playbackPct,
+        sub:
+          dur > 0 && playbackPct != null
+            ? `${fmtDur(cur)} / ${fmtDur(dur)} · sigue reproduciendo para capturar más`
+            : "Puedes descargar ahora; seguir reproduciendo captura más.",
+        mode: "is-wait",
+        indeterminate: playbackPct == null,
+        canDownload: true,
+        hint: ""
+      };
+    }
+
+    // Ámbar de espera: barra, botón y hint dicen lo mismo
+    const waitLabel = "Esperando más fragmentos…";
+    const waitMsg = `Capturando fragmentos… ${segs} (mín. ${MSE_MIN_SEGS})`;
+
     if (dur > 0 && playbackPct != null) {
       const remain = Math.max(0, dur - cur);
       return {
         ready: false,
-        label: `Reproduciendo… ${Math.round(playbackPct)}%`,
+        label: waitMsg,
         pct: playbackPct,
-        sub: `${fmtDur(cur)} / ${fmtDur(dur)} · quedan ${fmtDur(remain)} · ${totalSegs || mseStreamSegs} fragmentos`,
+        sub: `${fmtDur(cur)} / ${fmtDur(dur)} · quedan ${fmtDur(remain)}`,
         mode: "is-wait",
         indeterminate: false,
         canDownload: false,
-        waitLabel: "Reproduce hasta el final…",
-        hint: "La descarga se habilita solo al terminar el vídeo, cuando todos los fragmentos están capturados."
+        waitLabel,
+        hint: waitMsg
       };
     }
 
-    // Sin duración: indeterminada + contador de fragmentos
     if (totalSegs > 0 || mseStreamSegs > 0) {
-      const n = mseStreamSegs || totalSegs;
       return {
         ready: false,
-        label: `Capturando fragmentos… ${n}`,
+        label: waitMsg,
         pct: null,
-        sub: "Reproduce hasta el final del vídeo",
+        sub: "Reproduce un poco más para habilitar la descarga.",
         mode: "is-wait",
         indeterminate: true,
         canDownload: false,
-        waitLabel: "Reproduce hasta el final…",
-        hint: `Fragmentos detectados: ${n}. Reproduce hasta el final para capturarlos todos.`
+        waitLabel,
+        hint: waitMsg
       };
     }
 

@@ -4,7 +4,7 @@
 [![Firefox](https://img.shields.io/badge/Firefox-115%2B-FF7139?style=for-the-badge&logo=firefoxbrowser&logoColor=white)](https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions)
 [![Edge](https://img.shields.io/badge/Edge-116%2B-0078D4?style=for-the-badge&logo=microsoftedge&logoColor=white)](https://developer.microsoft.com/en-us/microsoft-edge/extensions/)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-1A73E8?style=for-the-badge&logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/concepts/manifest-v3)
-[![Version](https://img.shields.io/badge/version-1.4.8-blue?style=for-the-badge)](https://github.com/jorbencas/playcapture)
+[![Version](https://img.shields.io/badge/version-1.4.9-blue?style=for-the-badge)](https://github.com/jorbencas/playcapture)
 [![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)](LICENSE)
 [![Repo](https://img.shields.io/badge/GitHub-jorbencas%2Fplaycapture-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/jorbencas/playcapture)
 
@@ -158,7 +158,7 @@ Los ajustes se guardan en `chrome.storage.sync` (se sincronizan con tu perfil de
 | *Nombre raro en la descarga* | Por defecto usa el **título de la pestaña** (lo del popup). Puedes cambiar prefijo/subcarpeta en Opciones. |
 | *Descargar este vídeo* desactivado con *stream en memoria* | Reproduce 5–10 s y pulsa ⟳ (suelen faltar fragmentos o manifiesto). |
 | *HTTP 403/404 al obtener…* | Enlace firmado caducado: vuelve a reproducir y descarga enseguida. |
-| *Could not establish connection…* | Recarga ↻ la extensión y comprueba **v1.4.8+** en el popup. El motor se carga con `engine-init.js` (el CSP de MV3 bloquea scripts inline). |
+| *Could not establish connection…* | Recarga ↻ la extensión y comprueba **v1.4.9+** en el popup. El motor se carga con `engine-init.js` (el CSP de MV3 bloquea scripts inline). |
 | *El botón no hace nada / error parpadea* | Recarga la pestaña **F5** y la extensión ↻. El polling no borra errores/progreso de descarga; si sigue, mira la consola del SW (`chrome://extensions` → Service Worker). |
 | *Popup cerrado a mitad de descarga* | Vuelve a abrir el popup: retoma la barra (`pc_dl_job`). Si no, F5 + ↻. |
 | *Sin representaciones en el MPD* | Reproduce 3–5 s, pulsa ⟳; prueba otro stream de la lista. El parser busca Representation en cualquier anidado/periodo. |
