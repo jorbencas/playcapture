@@ -31,6 +31,7 @@
 - [x] **Fix barras v1.4.7**: ready-bar oculta mientras el ✓ de Completado siga en #dl-bar (sin doble barra); sin tope de 8s en `pc_progress` (re-encode no congela la barra); `pc_dl_job` en session → popup reabierto retoma la descarga; `ready-bar` arranca `hidden`; README con badges y sin referencias a hdfull-downloader
 - [x] **Barra única v1.4.8**: una sola `#main-bar` con prioridad dl > listez > detección (sin scan/ready/dl separadas); estados: esperando → Listo (verde) → descargando (azul, % real) → ✓ Completado → vuelve a Listo
 - [x] **MSE ámbar unificado v1.4.9**: con ≥ `MSE_MIN_SEGS` fragmentos el botón se habilita sin esperar `ended`; barra sigue ámbar («N fragmentos listos · descarga disponible»); botón/hint unificados (`Esperando más fragmentos…` / `waitMsg` compartido); verde «Listo» solo con reproducción completada
+- [x] **v1.4.10**: reintentos de segmentos HLS/DASH/MSE (`fetchBytesRetry`, backoff, sin reintentar 4xx permanentes); gate alineado con `pickDownloadItem` (el botón no se abre si no hay item); chip de fuente HLS/DASH/MSE/Directo; leyenda ámbar/verde/azul; error diagnóstico (`diagnoseNoItem`)
 
 ## Siguiente
 - [ ] HLS: cue sheets / ffmpeg opcional para discontinuidades en fMP4

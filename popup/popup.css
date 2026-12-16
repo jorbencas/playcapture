@@ -85,6 +85,65 @@ header .muted {
 .badge.file { background: #334155; color: var(--text); }
 .badge.seg { background: #3f3f46; color: var(--muted); }
 
+/* Chip de tipo de fuente: HLS / DASH / MSE / Directo */
+.source-chip {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #334155;
+  color: var(--text);
+  border: 1px solid #475569;
+  margin-left: auto;
+}
+.source-chip[data-source="HLS"],
+.source-chip[data-source="M3U8"] {
+  background: rgba(59, 130, 246, 0.18);
+  color: #60a5fa;
+  border-color: rgba(59, 130, 246, 0.4);
+}
+.source-chip[data-source="DASH"],
+.source-chip[data-source="MPD"] {
+  background: rgba(168, 85, 247, 0.18);
+  color: #c084fc;
+  border-color: rgba(168, 85, 247, 0.4);
+}
+.source-chip[data-source="MSE"] {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.4);
+}
+.source-chip[data-source="Directo"] {
+  background: rgba(34, 197, 94, 0.18);
+  color: #4ade80;
+  border-color: rgba(34, 197, 94, 0.4);
+}
+.source-chip.hidden { display: none; }
+
+/* Leyenda de estados bajo la barra (ámbar/verde) */
+.state-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: -4px 0 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.state-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.state-legend .lg-wait::before { background: var(--warn); }
+.state-legend .lg-ready::before { background: var(--accent); }
+.state-legend .lg-dl::before { background: var(--accent-2); }
+
 .muted { color: var(--muted); font-size: 12px; }
 .mono {
   font-family: ui-monospace, "Cascadia Code", Menlo, monospace;

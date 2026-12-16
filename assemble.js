@@ -23,6 +23,24 @@ async function fetchBytes(url, range) {
   return new Uint8Array(await res.arrayBuffer());
 }
 
+// Reintenta fallos transitorios de CDN/red (429/5xx/timeout). 4xx permanentes no.
+async function fetchBytesRetry(url, range, attempts = 3) {
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fetchBytes(url, range);
+    } catch (e) {
+      lastErr = e;
+      const m = /HTTP (\d+)/.exec(String((e && e.message) || ""));
+      const code = m ? parseInt(m[1], 10) : 0;
+      const permanent = code >= 400 && code < 500 && code !== 429 && code !== 408;
+      if (permanent || i === attempts - 1) throw e;
+      await new Promise((r) => setTimeout(r, 250 * (i + 1) + Math.random() * 200));
+    }
+  }
+  throw lastErr;
+}
+
 function shortUrl(url) {
   try {
     const u = new URL(url);
@@ -347,7 +365,7 @@ async function downloadHlsPlaylist(mediaUrl, keyHint) {
 
   let initBytes = null;
   if (media.init) {
-    initBytes = await fetchBytes(media.init.url, rangeToHeader(media.init.range));
+    initBytes = await fetchBytesRetry(media.init.url, rangeToHeader(media.init.range));
     if (media.key) initBytes = await decryptSegment(initBytes, media.key, 0);
   }
   const parts = initBytes ? [initBytes] : [];
@@ -357,7 +375,7 @@ async function downloadHlsPlaylist(mediaUrl, keyHint) {
   for (let i = 0; i < total; i++) {
     const seg = media.segments[i];
     try {
-      let bytes = await fetchBytes(seg.url, rangeToHeader(seg.range));
+      let bytes = await fetchBytesRetry(seg.url, rangeToHeader(seg.range));
       bytes = await decryptSegment(bytes, media.key, seg.mediaSequence);
       parts.push(bytes);
     } catch (e) {
@@ -1416,12 +1434,12 @@ async function assembleDash(job) {
 
 async function concatTrack(initUrl, segUrls, mime, filename) {
   const parts = [];
-  if (initUrl) parts.push(await fetchBytes(initUrl));
+  if (initUrl) parts.push(await fetchBytesRetry(initUrl));
   let failed = 0;
   const total = segUrls.length;
   for (let i = 0; i < total; i++) {
     try {
-      parts.push(await fetchBytes(segUrls[i]));
+      parts.push(await fetchBytesRetry(segUrls[i]));
     } catch (e) {
       failed++;
       if (failed > Math.max(3, total * 0.1)) {
@@ -1476,7 +1494,7 @@ async function fetchSegs(segs) {
       if (s.start != null && s.end != null && s.end > s.start) {
         range = `bytes=${s.start}-${s.end}`;
       }
-      parts.push(await fetchBytes(s.url, range));
+      parts.push(await fetchBytesRetry(s.url, range));
     } catch (e) {
       failed++;
       if (failed > Math.max(3, sorted.length * 0.15)) {

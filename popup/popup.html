@@ -24,10 +24,16 @@
     <div class="pbar-track"><div class="pbar-fill indeterminate" id="main-fill"></div></div>
     <div id="main-sub" class="pbar-sub"></div>
   </div>
+  <div class="state-legend" aria-hidden="true">
+    <span class="lg-wait">Ámbar: capturando / parcial</span>
+    <span class="lg-ready">Verde: listo (completo)</span>
+    <span class="lg-dl">Azul: descargando</span>
+  </div>
 
   <section id="playing-section" class="card primary hidden">
     <div class="row">
       <span class="badge playing">▶ Reproduciendo</span>
+      <span id="source-chip" class="source-chip hidden" title="Tipo de fuente detectada"></span>
       <span id="playing-meta" class="muted"></span>
     </div>
     <p id="playing-src" class="src mono"></p>

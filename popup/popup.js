@@ -366,6 +366,125 @@ function setDlBar(info) {
  * ha llegado al final — así todos los fragmentos están capturados.
  * Manifiesto/directo sí están listos al detectarse (la descarga trae todo de red).
  */
+/** Mejor grupo MSE de vídeo (no audio) con más fragmentos. */
+function bestYtVideoGroup(st) {
+  const yt = (st && st.yt) || {};
+  let bestKey = null;
+  let bestSegs = 0;
+  let bestSize = 0;
+  let bestCt = "";
+  for (const [k, g] of Object.entries(yt)) {
+    if (!g || !g.segs || !g.segs.length) continue;
+    const ct = (g.contentType || "").toLowerCase();
+    const sample = (g.segs[0] && g.segs[0].url) || k;
+    const isAudio = ct.startsWith("audio/") || /mime=audio|audio%2F|audio\//i.test(sample);
+    if (isAudio) continue;
+    if (g.segs.length > bestSegs || (g.segs.length === bestSegs && (g.size || 0) > bestSize)) {
+      bestKey = k;
+      bestSegs = g.segs.length;
+      bestSize = g.size || 0;
+      bestCt = ct;
+    }
+  }
+  return bestKey ? { key: bestKey, segs: bestSegs, size: bestSize, contentType: bestCt, group: yt[bestKey] } : null;
+}
+
+/**
+ * Única fuente de verdad para «¿hay algo que enviar?».
+ * Debe coincidir con runDownloadWithMode: si esto devuelve null, el botón no se abre.
+ */
+function pickDownloadItem(st, quality, mode) {
+  const playing = st && st.playing;
+  if (
+    playing &&
+    !playing.isBlob &&
+    !playing.isMse &&
+    playing.src &&
+    /^https?:/.test(playing.src)
+  ) {
+    return {
+      url: playing.src,
+      kind: "file",
+      ext: extOf(playing.src),
+      contentType: "",
+      size: 0,
+      name: ""
+    };
+  }
+
+  const streams = ((st && st.items) || []).filter((i) => i.kind === "manifest");
+  if (streams.length) {
+    return streams
+      .slice()
+      .sort((a, b) => streamRank(b) - streamRank(a) || (b.size || 0) - (a.size || 0))[0];
+  }
+
+  const mses = ((st && st.items) || []).filter((i) => i.kind === "mse");
+  const videoMse = mses.filter((i) => i.track !== "audio");
+  const ytBest = bestYtVideoGroup(st);
+  const qualityKey = quality && quality.ytKey;
+
+  // Preferir grupo de calidad si existe y tiene fragmentos
+  if (qualityKey && st.yt && st.yt[qualityKey] && st.yt[qualityKey].segs && st.yt[qualityKey].segs.length) {
+    const g = st.yt[qualityKey];
+    return {
+      url: `mse://${encodeURIComponent(qualityKey)}`,
+      kind: "mse",
+      ext: (g.contentType || "").startsWith("audio/") ? "m4a" : "",
+      contentType: g.contentType || "",
+      size: g.size || 0,
+      name: "",
+      track: "video",
+      segCount: g.segs.length
+    };
+  }
+
+  if (videoMse.length) {
+    return videoMse.slice().sort((a, b) => (b.segCount || 0) - (a.segCount || 0))[0];
+  }
+  if (ytBest && ytBest.segs >= MSE_MIN_SEGS) {
+    return {
+      url: `mse://${encodeURIComponent(ytBest.key)}`,
+      kind: "mse",
+      ext: "",
+      contentType: ytBest.contentType || "",
+      size: ytBest.size || 0,
+      name: "",
+      track: "video",
+      segCount: ytBest.segs
+    };
+  }
+  if (mses.length) {
+    return mses.slice().sort((a, b) => (b.segCount || 0) - (a.segCount || 0))[0];
+  }
+
+  const files = ((st && st.items) || []).filter((i) => i.kind === "file");
+  if (files.length && mode === "mp3") {
+    return files.slice().sort((a, b) => (b.size || 0) - (a.size || 0))[0];
+  }
+  return null;
+}
+
+/** Diagnóstico cuando no hay item descargable (para el mensaje de error). */
+function diagnoseNoItem(st) {
+  const playing = st && st.playing;
+  if (!playing) return "no hay vídeo en reproducción";
+  const items = (st && st.items) || [];
+  const manifests = items.filter((i) => i.kind === "manifest").length;
+  const mses = items.filter((i) => i.kind === "mse").length;
+  const segs = items.filter((i) => i.kind === "segment").length;
+  const yt = ytFragmentStats();
+  const ytBest = bestYtVideoGroup(st);
+  if (manifests) return "manifiesto detectado pero no seleccionable";
+  if (mses || (ytBest && ytBest.segs > 0)) {
+    return `fragmentos MSE insuficientes (mín. ${MSE_MIN_SEGS})`;
+  }
+  if (yt.segs > 0 && !ytBest) return "solo pistas de audio capturadas";
+  if (segs > 0) return "solo fragmentos sueltos (sin manifiesto ni grupo MSE)";
+  if (playing.isMse || playing.isBlob) return "stream MSE aún sin fragmentos";
+  return "sin manifiesto ni fragmentos";
+}
+
 function computeReadiness() {
   const st = state || { items: [], playing: null, yt: {} };
   const playing = st.playing;
@@ -377,6 +496,7 @@ function computeReadiness() {
   const mseStreamSegs = streams
     .filter((i) => i.kind === "mse")
     .reduce((n, i) => n + (i.segCount || 0), 0);
+  const ytBest = bestYtVideoGroup(st);
 
   const canDirect =
     !!playing &&
@@ -385,11 +505,12 @@ function computeReadiness() {
     !!playing.src &&
     /^https?:/.test(playing.src);
 
+  // Solo fuentes que pickDownloadItem puede enviar de verdad
+  // (antes yt.segs/segItems abrían el gate y luego fallaba «No hay manifiesto…»)
   const hasMinSegs =
-    yt.videoSegs >= MSE_MIN_SEGS ||
-    yt.segs >= MSE_MIN_SEGS ||
-    segItems >= MSE_MIN_SEGS ||
-    mseStreamSegs >= 1;
+    mseStreamSegs >= 1 ||
+    (ytBest && ytBest.segs >= MSE_MIN_SEGS) ||
+    (yt.videoSegs >= MSE_MIN_SEGS && ytBest && ytBest.segs >= 1);
 
   const dur = (playing && playing.duration) || 0;
   const cur = (playing && playing.currentTime) || 0;
@@ -405,10 +526,11 @@ function computeReadiness() {
       ready: true,
       label: "Listo para descargar",
       pct: 100,
-      sub: "Fuente directa detectada.",
+      sub: "Fuente directa · se baja el archivo completo de red.",
       mode: "is-ready",
       indeterminate: false,
       canDownload: true,
+      source: "Directo",
       hint: ""
     };
   }
@@ -417,14 +539,16 @@ function computeReadiness() {
   // "Listo" = se puede pulsar Descargar; NO = descarga instantánea
   // (bajar segmentos + ffmpeg puede tardar; el progreso va en la barra única).
   if (manifests.length > 0) {
+    const ext = (manifests[0].ext || "").toUpperCase() || "STREAM";
     return {
       ready: true,
       label: "Listo para descargar",
       pct: 100,
-      sub: `Manifiesto detectado (${manifests[0].ext || "stream"}) · se bajará desde red.`,
+      sub: `Manifiesto ${ext} · todos los segmentos se bajan de red.`,
       mode: "is-ready",
       indeterminate: false,
       canDownload: true,
+      source: ext === "M3U8" || ext === "M3U" ? "HLS" : ext === "MPD" ? "DASH" : ext,
       hint: ""
     };
   }
@@ -434,18 +558,23 @@ function computeReadiness() {
   // - reproducción completada → verde «Listo»
   // - aún faltan → ámbar de espera (barra y botón con el mismo mensaje)
   if (isMseSource || (!manifests.length && (hasMinSegs || totalSegs > 0))) {
-    const segs = mseStreamSegs || totalSegs;
+    const segs = mseStreamSegs || (ytBest ? ytBest.segs : totalSegs);
+    const source = "MSE";
 
-    if (playbackDone && (hasMinSegs || totalSegs > 0)) {
+    // Gate extra: solo habilitar si hay item real que enviar
+    const canPick = !!pickDownloadItem(st, { ytKey: "" }, "");
+
+    if (playbackDone && (hasMinSegs || (ytBest && ytBest.segs > 0))) {
       return {
         ready: true,
         label: "Listo para descargar",
         pct: 100,
-        sub: `Reproducción completada · ${segs} fragmentos listos.`,
+        sub: `Reproducción completada · ${segs} fragmentos listos (puede ser parcial).`,
         mode: "is-ready",
         indeterminate: false,
-        canDownload: true,
-        hint: ""
+        canDownload: canPick,
+        source,
+        hint: canPick ? "" : "No se pudo preparar el ensamblaje; pulsa ⟳."
       };
     }
 
@@ -458,13 +587,14 @@ function computeReadiness() {
         mode: "is-wait",
         indeterminate: false,
         canDownload: false,
+        source,
         waitLabel: "Esperando detección…",
         hint: "Vuelve a reproducir el vídeo y pulsa ⟳."
       };
     }
 
     // Ámbar unificado: con Mín. fragmentos ya se puede descargar
-    if (hasMinSegs || totalSegs >= MSE_MIN_SEGS) {
+    if (hasMinSegs && canPick) {
       const amberLabel = `${segs} fragmentos listos · descarga disponible`;
       return {
         ready: false,
@@ -477,6 +607,7 @@ function computeReadiness() {
         mode: "is-wait",
         indeterminate: playbackPct == null,
         canDownload: true,
+        source,
         hint: ""
       };
     }
@@ -495,12 +626,13 @@ function computeReadiness() {
         mode: "is-wait",
         indeterminate: false,
         canDownload: false,
+        source,
         waitLabel,
         hint: waitMsg
       };
     }
 
-    if (totalSegs > 0 || mseStreamSegs > 0) {
+    if (totalSegs > 0 || mseStreamSegs > 0 || (ytBest && ytBest.segs > 0)) {
       return {
         ready: false,
         label: waitMsg,
@@ -509,6 +641,7 @@ function computeReadiness() {
         mode: "is-wait",
         indeterminate: true,
         canDownload: false,
+        source,
         waitLabel,
         hint: waitMsg
       };
@@ -522,6 +655,7 @@ function computeReadiness() {
       mode: "is-wait",
       indeterminate: true,
       canDownload: false,
+      source,
       waitLabel: "Esperando detección…",
       hint: "Este vídeo se ensambla en memoria (MSE). Reproduce unos segundos: la detección es automática."
     };
@@ -600,6 +734,20 @@ function applyReadiness() {
       hint.textContent = info.hint;
     } else {
       hint.classList.add("hidden");
+    }
+  }
+
+  // Chip de tipo de fuente (HLS/DASH/MSE/Directo) junto al badge
+  const chip = $("source-chip");
+  if (chip) {
+    if (info.source) {
+      chip.textContent = info.source;
+      chip.classList.remove("hidden");
+      chip.dataset.source = info.source;
+    } else {
+      chip.classList.add("hidden");
+      chip.textContent = "";
+      delete chip.dataset.source;
     }
   }
 
@@ -1068,12 +1216,15 @@ function renderPlaying() {
   const streams = (state.items || []).filter((i) => i.kind === "manifest" || i.kind === "mse");
   const yt = ytFragmentStats();
   const segItems = (state.items || []).filter((i) => i.kind === "segment").length;
+  const manifests = (state.items || []).filter((i) => i.kind === "manifest");
+  const mses = (state.items || []).filter((i) => i.kind === "mse");
   let srcText;
   if (playing.isBlob || playing.isMse) {
-    if (streams.length) {
-      srcText = `stream detectado: ${shortUrl(streams[0].url)}`;
-    } else if (yt.segs > 0) {
-      srcText = `MSE en memoria · ${yt.segs} fragmentos (${yt.groups} grupos)`;
+    if (manifests.length) {
+      srcText = `HLS/DASH: ${shortUrl(manifests[0].url)}`;
+    } else if (mses.length || yt.segs > 0) {
+      const n = mses.reduce((s, i) => s + (i.segCount || 0), 0) || yt.segs;
+      srcText = `MSE en memoria · ${n} fragmentos (${yt.groups || mses.length} grupos)`;
     } else if (segItems > 0) {
       srcText = `MSE · ${segItems} segmentos de red`;
     } else {
@@ -1293,87 +1444,10 @@ async function runDownloadWithMode(mode) {
   }
 
   const quality = currentQualityPayload();
-  const streams = (st.items || []).filter((i) => i.kind === "manifest");
-  const mses = (st.items || []).filter((i) => i.kind === "mse");
-  const videoMse = mses.filter((i) => i.track !== "audio");
-  const files = (st.items || []).filter((i) => i.kind === "file");
-  let item;
-  if (
-    playing &&
-    !playing.isBlob &&
-    !playing.isMse &&
-    playing.src &&
-    /^https?:/.test(playing.src)
-  ) {
-    item = {
-      url: playing.src,
-      kind: "file",
-      ext: extOf(playing.src),
-      contentType: "",
-      size: 0,
-      name: ""
-    };
-  } else if (streams.length) {
-    item = streams
-      .slice()
-      .sort((a, b) => streamRank(b) - streamRank(a) || (b.size || 0) - (a.size || 0))[0];
-  } else if (videoMse.length) {
-    if (quality.ytKey && st.yt && st.yt[quality.ytKey]) {
-      const g = st.yt[quality.ytKey];
-      item = {
-        url: `mse://${encodeURIComponent(quality.ytKey)}`,
-        kind: "mse",
-        ext: (g.contentType || "").startsWith("audio/") ? "m4a" : "",
-        contentType: g.contentType || "",
-        size: g.size || 0,
-        name: "",
-        track: "video",
-        segCount: g.segs.length
-      };
-    } else {
-      item = videoMse.slice().sort((a, b) => (b.segCount || 0) - (a.segCount || 0))[0];
-    }
-  } else if (mses.length) {
-    item = mses.slice().sort((a, b) => (b.segCount || 0) - (a.segCount || 0))[0];
-  } else if (st.yt && Object.keys(st.yt).length) {
-    let bestKey = null;
-    let bestSegs = 0;
-    let bestSize = 0;
-    let bestCt = "";
-    for (const [k, g] of Object.entries(st.yt)) {
-      if (!g || !g.segs || !g.segs.length) continue;
-      const ct = (g.contentType || "").toLowerCase();
-      const sample = (g.segs[0] && g.segs[0].url) || k;
-      const isAudio = ct.startsWith("audio/") || /mime=audio|audio%2F|audio\//i.test(sample);
-      if (isAudio) continue;
-      if (g.segs.length > bestSegs || (g.segs.length === bestSegs && (g.size || 0) > bestSize)) {
-        bestKey = k;
-        bestSegs = g.segs.length;
-        bestSize = g.size || 0;
-        bestCt = g.contentType || "";
-      }
-    }
-    if (bestKey && bestSegs >= MSE_MIN_SEGS) {
-      if (quality.ytKey && st.yt[quality.ytKey]) bestKey = quality.ytKey;
-      const g = st.yt[bestKey];
-      item = {
-        url: `mse://${encodeURIComponent(bestKey)}`,
-        kind: "mse",
-        ext: "",
-        contentType: bestCt,
-        size: bestSize,
-        name: "",
-        track: "video",
-        segCount: g.segs.length
-      };
-    }
-  }
-  if (!item && files.length && mode === "mp3") {
-    item = files.slice().sort((a, b) => (b.size || 0) - (a.size || 0))[0];
-  }
+  const item = pickDownloadItem(st, quality, mode || "");
   if (!item) {
     fail(
-      "No hay manifiesto ni fragmentos. Reproduce 3–5 s, pulsa ⟳ y prueba de nuevo."
+      `No listo: ${diagnoseNoItem(st)}. Reproduce 3–5 s, pulsa ⟳ y prueba de nuevo.`
     );
     return;
   }
