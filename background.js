@@ -527,11 +527,21 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
 
   if (msg && msg.type === "DOWNLOAD") {
     (async () => {
+      // Job en session: si el popup se cierra, al reabrirlo retoma la descarga.
+      const jobBase = {
+        ts: Date.now(),
+        audioOnly: msg.audioOnly || "",
+        filenameHint: msg.filename || "",
+        pageTitle: msg.pageTitle || ""
+      };
       try {
         // progreso residual de una descarga anterior → barra del popup no arranca en 100%
         try {
           await chrome.storage.session.remove("pc_progress");
         } catch (e) { /* ignore */ }
+        await chrome.storage.session.set({
+          pc_dl_job: { ...jobBase, phase: "start" }
+        });
         const result = await startDownload(
           msg.item,
           msg.pageTitle || "",
@@ -540,8 +550,41 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
           msg.filename || "",
           msg.audioOnly || ""
         );
-        respond({ ok: true, ...result });
+        await chrome.storage.session.set({
+          pc_dl_job: {
+            ...jobBase,
+            phase: "downloading",
+            id: result.id,
+            filename: result.filename || "",
+            mode: result.mode || "",
+            ts: Date.now()
+          }
+        });
+        // vigilar fin → limpiar job (aunque el popup esté cerrado)
+        if (result && result.id != null) {
+          const clearJob = () => {
+            chrome.storage.session.remove("pc_dl_job").catch(() => {});
+            chrome.storage.session.remove("pc_progress").catch(() => {});
+          };
+          const listener = (delta) => {
+            if (delta.id !== result.id || !delta.state) return;
+            const st = delta.state.current;
+            if (st === "complete" || st === "interrupted") {
+              try { chrome.downloads.onChanged.removeListener(listener); } catch (e) { /* ignore */ }
+              clearJob();
+            }
+          };
+          try { chrome.downloads.onChanged.addListener(listener); } catch (e) { /* ignore */ }
+        }
+        try {
+          respond({ ok: true, ...result });
+        } catch (e) {
+          // popup cerrado durante el ensamblaje: el job ya quedó escrito
+        }
       } catch (e) {
+        try {
+          await chrome.storage.session.remove("pc_dl_job");
+        } catch (e2) { /* ignore */ }
         try {
           respond({ ok: false, error: String((e && e.message) || e) });
         } catch (e2) { /* ignore */ }

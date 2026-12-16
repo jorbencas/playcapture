@@ -1,5 +1,13 @@
 # PlayCapture
 
+[![Chrome](https://img.shields.io/badge/Chrome-116%2B-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions)
+[![Firefox](https://img.shields.io/badge/Firefox-115%2B-FF7139?style=for-the-badge&logo=firefoxbrowser&logoColor=white)](https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions)
+[![Edge](https://img.shields.io/badge/Edge-116%2B-0078D4?style=for-the-badge&logo=microsoftedge&logoColor=white)](https://developer.microsoft.com/en-us/microsoft-edge/extensions/)
+[![Manifest V3](https://img.shields.io/badge/Manifest-V3-1A73E8?style=for-the-badge&logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/concepts/manifest-v3)
+[![Version](https://img.shields.io/badge/version-1.4.7-blue?style=for-the-badge)](https://github.com/jorbencas/playcapture)
+[![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)](LICENSE)
+[![Repo](https://img.shields.io/badge/GitHub-jorbencas%2Fplaycapture-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/jorbencas/playcapture)
+
 Extensión de navegador (Chrome/Edge, Manifest V3) que detecta **el vídeo que se está reproduciendo** en cualquier web y lo descarga con un clic en la carpeta de descargas del navegador. Estilo Video DownloadHelper: sin selectores por sitio, sin claves de API, sin dependencias externas.
 
 ---
@@ -13,7 +21,7 @@ Extensión de navegador (Chrome/Edge, Manifest V3) que detecta **el vídeo que s
 
 ### Chrome / Edge (modo desarrollador)
 
-1. Localiza la carpeta `hdfull-downloader/` (la que contiene `manifest.json`).
+1. Clona o descarga este repo y localiza la carpeta que contiene `manifest.json` (la raíz del repo).
 2. Abre `chrome://extensions` (Edge: `edge://extensions`).
 3. Activa **Modo de desarrollador**.
 4. Pulsa **Cargar descomprimida** y selecciona esa carpeta.
@@ -30,7 +38,7 @@ Firefox exige otro `manifest.json` (sin permiso `offscreen`, con `scripts` en ba
 # desde la raíz del repo (WSL o terminal)
 rm -rf /tmp/playcapture-ff
 mkdir -p /tmp/playcapture-ff
-cp -r hdfull-downloader/. /tmp/playcapture-ff/
+cp -r . /tmp/playcapture-ff/
 cp /tmp/playcapture-ff/manifest.firefox.json /tmp/playcapture-ff/manifest.json
 ```
 
@@ -95,7 +103,7 @@ Los ajustes se guardan en `chrome.storage.sync` (se sincronizan con tu perfil de
 | **Streams detectados** | Manifiestos `.m3u8`/`.mpd` y grupos **mse**; **Descargar** ensambla. |
 | **Subtítulos** | `.vtt`/`.srt` detectados; descarga directa. |
 | **Archivos en la página** | MP4/WebM/audio ≥ 5 MB; **Descargar** va directo a la URL con cookies del sitio. |
-| Barra de estado | Progreso (verde) o error (rojo) de la descarga en curso. |
+| Barra de estado | Progreso (verde) o error (rojo) de la descarga en curso. **#ready-bar** = «Listo» (se puede pulsar Descargar); se oculta mientras haya descarga o el ✓ de Completado. **#dl-bar** = todo el progreso de descarga (segmentos, re-encode, bytes). |
 | Pie | **Abrir carpeta de descargas** · **Opciones**. |
 
 #### Menú contextual (clic derecho)
@@ -150,8 +158,9 @@ Los ajustes se guardan en `chrome.storage.sync` (se sincronizan con tu perfil de
 | *Nombre raro en la descarga* | Por defecto usa el **título de la pestaña** (lo del popup). Puedes cambiar prefijo/subcarpeta en Opciones. |
 | *Descargar este vídeo* desactivado con *stream en memoria* | Reproduce 5–10 s y pulsa ⟳ (suelen faltar fragmentos o manifiesto). |
 | *HTTP 403/404 al obtener…* | Enlace firmado caducado: vuelve a reproducir y descarga enseguida. |
-| *Could not establish connection…* | Recarga ↻ la extensión y comprueba **v1.4.5+** en el popup. El motor se carga con `engine-init.js` (el CSP de MV3 bloquea scripts inline). |
-| *El botón no hace nada / error parpadea* | Recarga la pestaña **F5** y la extensión ↻. En v1.4.5 el polling ya no borra el estado de descarga; si sigue, mira la consola del SW (`chrome://extensions` → Service Worker). |
+| *Could not establish connection…* | Recarga ↻ la extensión y comprueba **v1.4.7+** en el popup. El motor se carga con `engine-init.js` (el CSP de MV3 bloquea scripts inline). |
+| *El botón no hace nada / error parpadea* | Recarga la pestaña **F5** y la extensión ↻. El polling no borra errores/progreso de descarga; si sigue, mira la consola del SW (`chrome://extensions` → Service Worker). |
+| *Popup cerrado a mitad de descarga* | Vuelve a abrir el popup: retoma la barra (`pc_dl_job`). Si no, F5 + ↻. |
 | *Sin representaciones en el MPD* | Reproduce 3–5 s, pulsa ⟳; prueba otro stream de la lista. El parser busca Representation en cualquier anidado/periodo. |
 | *mux ffmpeg.wasm falló* | Primera carga del core (~31 MB) puede tardar; si `libx264` falla, reintenta (hay fallback a `-c copy`). Si sigue, 2 archivos por separado. |
 | *Demasiados segmentos fallidos* | CDN inestable o URLs de corta vida; reintenta. |
@@ -165,7 +174,7 @@ Los ajustes se guardan en `chrome.storage.sync` (se sincronizan con tu perfil de
 ## Estructura
 
 ```
-hdfull-downloader/
+playcapture/
 ├── manifest.json           Chrome/Edge MV3 (service worker + offscreen)
 ├── manifest.firefox.json   Firefox MV3 (scripts + gecko id; copiar a manifest.json)
 ├── background.js           service worker / event page: detección + descargas

@@ -58,11 +58,141 @@ async function init() {
   await forceResync();
   await loadState();
   restartStatePoll();
+  // Si el popup se cerró con una descarga en curso, retomarla (pc_dl_job)
+  await resumeDownloadIfNeeded();
 
   window.addEventListener("unload", () => {
     if (stateTimer) clearInterval(stateTimer);
     if (pollTimer) clearInterval(pollTimer);
+    if (resumeTimer) clearInterval(resumeTimer);
   });
+}
+
+let resumeTimer = null;
+
+/** Retoma la descarga si el SW dejó pc_dl_job en session (popup reabierto). */
+async function resumeDownloadIfNeeded() {
+  if (dlActive) return;
+  let job = null;
+  try {
+    const got = await chrome.storage.session.get(["pc_dl_job", "pc_progress"]);
+    job = got && got.pc_dl_job;
+    if (!job) return;
+
+    // Fina: job residual sin descarga viva → limpiar
+    if (job.phase === "downloading" && job.id != null) {
+      let st = null;
+      try {
+        st = await sendBg({ type: "DOWNLOAD_STATUS", id: job.id }, 1);
+      } catch (e) { st = null; }
+      if (!st || !st.exists) {
+        try { await chrome.storage.session.remove("pc_dl_job"); } catch (e) { /* ignore */ }
+        return;
+      }
+      if (st.state === "complete") {
+        finishDlOk(
+          job.mode ? `Descargando (${job.mode}): ${job.filename || ""}` : "",
+          job.filename || "",
+          job.mode || ""
+        );
+        try { await chrome.storage.session.remove("pc_dl_job"); } catch (e) { /* ignore */ }
+        return;
+      }
+      if (st.state === "interrupted") {
+        try { await chrome.storage.session.remove("pc_dl_job"); } catch (e) { /* ignore */ }
+        return;
+      }
+    }
+
+    dlActive = true;
+    downloadStartTs = job.ts || Date.now();
+    if (dlHideTimer) {
+      clearTimeout(dlHideTimer);
+      dlHideTimer = null;
+    }
+
+    if (job.phase === "downloading" && job.id != null) {
+      setDlBar({
+        show: true,
+        mode: "is-active",
+        label: `Descargando · ${job.mode || ""}`,
+        pct: null,
+        sub: job.filename || "",
+        indeterminate: true
+      });
+      applyReadiness();
+      restartStatePoll();
+      trackProgress(
+        job.id,
+        job.mode ? `Descargando (${job.mode}): ${job.filename || ""}` : "",
+        job.filename || "",
+        job.mode || ""
+      );
+      return;
+    }
+
+    // phase === "start": aún ensamblando → seguir progreso y esperar id
+    setDlBar({
+      show: true,
+      mode: "is-active",
+      label: "Ensamblando stream…",
+      pct: 0,
+      sub: job.audioOnly === "mp3" ? "Extrayendo audio → MP3" : "",
+      indeterminate: true
+    });
+    applyReadiness();
+    restartStatePoll();
+    if (resumeTimer) clearInterval(resumeTimer);
+    resumeTimer = setInterval(async () => {
+      if (!dlActive) {
+        if (resumeTimer) { clearInterval(resumeTimer); resumeTimer = null; }
+        return;
+      }
+      try {
+        const got = await chrome.storage.session.get(["pc_dl_job", "pc_progress"]);
+        const j = got && got.pc_dl_job;
+        const p = got && got.pc_progress;
+        if (p && (p.ts || 0) >= downloadStartTs) {
+          setDlBar({
+            show: true,
+            mode: "is-active",
+            label: p.phase || "Ensamblando stream…",
+            pct: p.pct == null ? null : p.pct,
+            sub: job.audioOnly === "mp3" ? "Extrayendo audio → MP3" : "",
+            indeterminate: p.pct == null
+          });
+        }
+        if (j && j.phase === "downloading" && j.id != null) {
+          if (resumeTimer) { clearInterval(resumeTimer); resumeTimer = null; }
+          downloadStartTs = j.ts || downloadStartTs;
+          setDlBar({
+            show: true,
+            mode: "is-active",
+            label: `Descargando · ${j.mode || ""}`,
+            pct: null,
+            sub: j.filename || "",
+            indeterminate: true
+          });
+          trackProgress(
+            j.id,
+            j.mode ? `Descargando (${j.mode}): ${j.filename || ""}` : "",
+            j.filename || "",
+            j.mode || ""
+          );
+          return;
+        }
+        if (!j) {
+          // job borrado sin llegar a downloading → ensamblaje falló o ya no aplica
+          if (resumeTimer) { clearInterval(resumeTimer); resumeTimer = null; }
+          dlActive = false;
+          setDlBar({ show: false });
+          applyReadiness();
+        }
+      } catch (e) { /* ignore */ }
+    }, 600);
+  } catch (e) {
+    /* ignore */
+  }
 }
 
 function restartStatePoll() {
@@ -387,9 +517,12 @@ function applyReadiness() {
     card.classList.toggle("ready-wait", !ready && section && !section.classList.contains("hidden"));
   }
 
-  // Durante la descarga solo manda #dl-bar: un "100% Listo" junto a
-  // "Preparando…" engaña (parece terminado y la descarga aún baja/monta).
-  if (dlActive) {
+  // Durante la descarga y mientras el ✓ de Completado siga en #dl-bar,
+  // solo manda #dl-bar: un "100% Listo" junto a "✓" engaña (doble barra).
+  const dlBar = $("dl-bar");
+  const dlBarVisible = !!(dlBar && !dlBar.classList.contains("hidden"));
+  const dlDone = dlBarVisible && dlBar.classList.contains("is-done");
+  if (dlActive || dlDone) {
     setReadyBar(null);
   } else {
     setReadyBar(info);
@@ -1393,7 +1526,9 @@ async function runDownload(item, quality, extra) {
     try {
       const got = await chrome.storage.session.get("pc_progress");
       const p = got && got.pc_progress;
-      if (p && (p.ts || 0) >= downloadStartTs && Date.now() - (p.ts || 0) < 8000) {
+      // Solo token de esta descarga (sin tope de 8s: un phase largo
+      // —p. ej. re-encode— no debe congelar la barra).
+      if (p && (p.ts || 0) >= downloadStartTs) {
         setDlBar({
           show: true,
           mode: "is-active",
@@ -1418,6 +1553,11 @@ async function runDownload(item, quality, extra) {
   } catch (e) {
     clearInterval(progTimer);
     dlActive = false;
+    try {
+      if (chrome && chrome.storage && chrome.storage.session) {
+        chrome.storage.session.remove("pc_dl_job").catch(() => {});
+      }
+    } catch (e2) { /* ignore */ }
     if (status) {
       status.classList.remove("hidden");
       status.classList.add("error");
@@ -1431,6 +1571,11 @@ async function runDownload(item, quality, extra) {
 
   if (!res || !res.ok) {
     dlActive = false;
+    try {
+      if (chrome && chrome.storage && chrome.storage.session) {
+        chrome.storage.session.remove("pc_dl_job").catch(() => {});
+      }
+    } catch (e) { /* ignore */ }
     const err = (res && res.error) || "descarga fallida";
     if (status) {
       status.classList.remove("hidden");
@@ -1501,6 +1646,11 @@ function trackProgress(id, modeLine, filename, mode) {
     } else if (st.state === "interrupted") {
       clearInterval(pollTimer);
       dlActive = false;
+      try {
+        if (chrome && chrome.storage && chrome.storage.session) {
+          chrome.storage.session.remove("pc_dl_job").catch(() => {});
+        }
+      } catch (e) { /* ignore */ }
       const status = $("status");
       if (status) {
         status.classList.remove("hidden");
@@ -1517,6 +1667,16 @@ function trackProgress(id, modeLine, filename, mode) {
 function finishDlOk(modeLine, filename, mode) {
   dlActive = false;
   clearEngineProgress();
+  // job residual: el SW suele limpiarlo al complete; no dejarlo colgado
+  try {
+    if (chrome && chrome.storage && chrome.storage.session) {
+      chrome.storage.session.remove("pc_dl_job").catch(() => {});
+    }
+  } catch (e) { /* ignore */ }
+  if (resumeTimer) {
+    clearInterval(resumeTimer);
+    resumeTimer = null;
+  }
   // resultado solo en dl-bar; status se usa como toast breve si hay modeLine
   const status = $("status");
   if (status && modeLine) {
@@ -1542,6 +1702,7 @@ function finishDlOk(modeLine, filename, mode) {
     setDlBar({ show: false });
     applyReadiness();
   }, 4000);
+  // dlActive=false pero dl-bar sigue en is-done → applyReadiness NO muestra ready-bar aún
   applyReadiness();
   restartStatePoll();
 }
