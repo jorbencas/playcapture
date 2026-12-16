@@ -15,13 +15,14 @@
     <button id="btn-refresh" class="icon-btn" title="Actualizar">⟳</button>
   </header>
 
-  <!-- Barra global de detección (solo mientras no hay tarjeta ni idle) -->
-  <div id="scan-bar" class="pbar scan hidden">
+  <!-- ÚNICA barra: detección → listez → descarga → ✓ Completado -->
+  <div id="main-bar" class="pbar is-wait">
     <div class="pbar-head">
-      <span id="scan-label">Buscando vídeo en la pestaña…</span>
-      <span id="scan-pct" class="pbar-pct"></span>
+      <span id="main-label">Buscando vídeo en la pestaña…</span>
+      <span id="main-pct" class="pbar-pct"></span>
     </div>
-    <div class="pbar-track"><div class="pbar-fill indeterminate" id="scan-fill"></div></div>
+    <div class="pbar-track"><div class="pbar-fill indeterminate" id="main-fill"></div></div>
+    <div id="main-sub" class="pbar-sub"></div>
   </div>
 
   <section id="playing-section" class="card primary hidden">
@@ -30,16 +31,6 @@
       <span id="playing-meta" class="muted"></span>
     </div>
     <p id="playing-src" class="src mono"></p>
-
-    <!-- Barra de listez del vídeo detectado (única fuente de "¿listo?") -->
-    <div id="ready-bar" class="pbar ready hidden">
-      <div class="pbar-head">
-        <span id="ready-label">Detectando…</span>
-        <span id="ready-pct" class="pbar-pct"></span>
-      </div>
-      <div class="pbar-track"><div class="pbar-fill" id="ready-fill"></div></div>
-      <div id="ready-sub" class="pbar-sub"></div>
-    </div>
 
     <div id="quality-row" class="quality-row hidden">
       <label for="quality-select">Calidad</label>
@@ -54,27 +45,12 @@
       <input id="filename-input" type="text" maxlength="180" placeholder="nombre-del-archivo.mp4" spellcheck="false" />
     </div>
 
-    <!-- Barra de progreso de descarga (única fuente de progreso durante DOWNLOAD) -->
-    <div id="dl-bar" class="pbar dl hidden">
-      <div class="pbar-head">
-        <span id="dl-label"></span>
-        <span id="dl-pct" class="pbar-pct"></span>
-      </div>
-      <div class="pbar-track"><div class="pbar-fill indeterminate" id="dl-fill"></div></div>
-      <div id="dl-sub" class="pbar-sub"></div>
-    </div>
-
     <p id="playing-hint" class="hint muted hidden"></p>
   </section>
 
   <section id="idle-section" class="card muted-card hidden">
-    <div class="pbar scan">
-      <div class="pbar-head">
-        <span id="idle-label">Buscando reproducción…</span>
-      </div>
-      <div class="pbar-track"><div class="pbar-fill indeterminate" id="idle-fill"></div></div>
-      <div class="pbar-sub">Reproduce el vídeo y espera 2–5 s; la detección es automática.</div>
-    </div>
+    <p id="idle-label" class="muted">Buscando reproducción…</p>
+    <p class="muted" style="font-size:12px;margin-top:4px">Reproduce el vídeo y espera 2–5 s; la detección es automática.</p>
   </section>
 
   <section id="streams-section" class="hidden">

@@ -12,7 +12,7 @@ let qualityPref = { maxHeight: 0, ytKey: "" };
 let qualityToken = 0;
 let dlActive = false;      // hay descarga en curso (no pisar su UI)
 let ready = false;         // vídeo listo para descargar (acelera/slow polling)
-let dlHideTimer = null;    // setTimeout que oculta #dl-bar tras ✓ Completado
+let dlHideTimer = null;    // setTimeout que vuelve a listez tras ✓ Completado
 let downloadStartTs = 0;   // token: ignora pc_progress anterior a esta descarga
 
 /** Borra progreso residual del motor para que la barra no arranque en 100%. */
@@ -248,91 +248,116 @@ async function saveQualityPref(maxHeight) {
   } catch (e) { /* ignore */ }
 }
 
-// ───────────────────────── barras de progreso ─────────────────────────
+// ───────────────────────── barra única (prioridad: dl > ready > scan) ─────────────────────────
 
-function setPbar(prefix, { label, pct, sub, indeterminate, mode }) {
-  const bar = $(prefix === "scan" ? "scan-bar" : prefix === "ready" ? "ready-bar" : "dl-bar");
-  const fill = $(`${prefix}-fill`);
-  const lab = $(`${prefix}-label`);
-  const pctEl = $(`${prefix}-pct`);
-  const subEl = $(`${prefix}-sub`);
-  if (!bar || !fill) return;
+/** Último estado pintado en #main-bar por capa. */
+let dlBarState = null;   // descarga en curso o ✓ Completado / error
+let scanState = {
+  mode: "is-wait",
+  label: "Buscando vídeo en la pestaña…",
+  pct: null,
+  sub: "",
+  indeterminate: true
+};
+let readyBarState = null; // listez del vídeo (computeReadiness)
 
-  if (lab && label != null) lab.textContent = label;
-  if (pctEl) pctEl.textContent = pct == null ? "" : (pct >= 0 && pct <= 100 ? `${Math.round(pct)}%` : "");
-  if (subEl && sub != null) subEl.textContent = sub;
+function paintMainBar(st) {
+  const bar = $("main-bar");
+  const fill = $("main-fill");
+  const lab = $("main-label");
+  const pctEl = $("main-pct");
+  const subEl = $("main-sub");
+  if (!bar || !fill || !st) return;
 
-  // clases de estado
-  bar.classList.remove("is-ready", "is-wait", "is-error", "is-active", "is-done");
-  if (mode) bar.classList.add(mode);
+  bar.classList.remove("hidden", "is-ready", "is-wait", "is-error", "is-active", "is-done");
+  if (st.mode) bar.classList.add(st.mode);
+  if (lab && st.label != null) lab.textContent = st.label;
+  if (pctEl) {
+    pctEl.textContent =
+      st.pct == null ? "" : (st.pct >= 0 && st.pct <= 100 ? `${Math.round(st.pct)}%` : "");
+  }
+  if (subEl && st.sub != null) subEl.textContent = st.sub;
 
-  if (indeterminate) {
+  if (st.indeterminate) {
     fill.classList.add("indeterminate");
     fill.style.width = "";
   } else {
     fill.classList.remove("indeterminate");
-    const p = pct == null ? 0 : Math.max(0, Math.min(100, pct));
+    const p = st.pct == null ? 0 : Math.max(0, Math.min(100, st.pct));
     fill.style.width = `${p}%`;
   }
 }
 
-function setScan(label, pct, opts) {
-  const bar = $("scan-bar");
-  if (!bar) return;
-  // ocultar cuando ya hay vídeo listo y no estamos escaneando a ciegas
-  if (ready && pct == null && !(opts && opts.force)) {
-    bar.classList.add("hidden");
+/**
+ * Pinta la barra según prioridad:
+ * 1) descarga (dlBarState) — no se pisa con listez ni scan
+ * 2) listez (readyBarState) si la tarjeta está visible
+ * 3) detección / idle (scanState)
+ */
+function refreshMainBar() {
+  if (dlBarState) {
+    paintMainBar(dlBarState);
     return;
   }
-  bar.classList.remove("hidden");
-  setPbar("scan", {
+  const section = $("playing-section");
+  const sectionVisible = !!(section && !section.classList.contains("hidden"));
+  if (sectionVisible && readyBarState) {
+    paintMainBar(readyBarState);
+    return;
+  }
+  paintMainBar(scanState);
+}
+
+function setScan(label, pct, opts) {
+  scanState = {
+    mode: (opts && opts.mode) || "is-wait",
     label,
-    pct,
+    pct: pct == null ? null : pct,
     sub: (opts && opts.sub) || "",
-    indeterminate: pct == null,
-    mode: (opts && opts.mode) || null
-  });
+    indeterminate: pct == null
+  };
+  // force (p. ej. «Sin pestaña») pinta ya, salvo que la descarga mande
+  if (opts && opts.force && !dlBarState) {
+    paintMainBar(scanState);
+    return;
+  }
+  refreshMainBar();
 }
 
 function hideScan() {
-  const bar = $("scan-bar");
-  if (bar) bar.classList.add("hidden");
+  refreshMainBar();
 }
 
 function setReadyBar(info) {
-  // info: { mode: 'ready'|'wait'|'error'|null, label, pct, sub, indeterminate }
-  const bar = $("ready-bar");
-  if (!bar) return;
   if (!info) {
-    bar.classList.add("hidden");
+    readyBarState = null;
+    refreshMainBar();
     return;
   }
-  bar.classList.remove("hidden");
-  setPbar("ready", {
+  readyBarState = {
+    mode: info.mode || "is-wait",
     label: info.label,
-    pct: info.pct,
+    pct: info.pct == null ? null : info.pct,
     sub: info.sub || "",
-    indeterminate: !!info.indeterminate,
-    mode: info.mode || null
-  });
+    indeterminate: !!info.indeterminate
+  };
+  refreshMainBar();
 }
 
 function setDlBar(info) {
-  // info: { show, mode, label, pct, sub, indeterminate }
-  const bar = $("dl-bar");
-  if (!bar) return;
   if (!info || !info.show) {
-    bar.classList.add("hidden");
+    dlBarState = null;
+    refreshMainBar();
     return;
   }
-  bar.classList.remove("hidden");
-  setPbar("dl", {
+  dlBarState = {
+    mode: info.mode || "is-active",
     label: info.label,
-    pct: info.pct,
+    pct: info.pct == null ? null : info.pct,
     sub: info.sub || "",
-    indeterminate: !!info.indeterminate,
-    mode: info.mode || null
-  });
+    indeterminate: !!info.indeterminate
+  };
+  paintMainBar(dlBarState);
 }
 
 /**
@@ -390,7 +415,7 @@ function computeReadiness() {
 
   // Manifiesto (HLS/DASH): la descarga trae todos los segmentos de red.
   // "Listo" = se puede pulsar Descargar; NO = descarga instantánea
-  // (bajar segmentos + ffmpeg puede tardar; el progreso va en #dl-bar).
+  // (bajar segmentos + ffmpeg puede tardar; el progreso va en la barra única).
   if (manifests.length > 0) {
     return {
       ready: true,
@@ -517,13 +542,11 @@ function applyReadiness() {
     card.classList.toggle("ready-wait", !ready && section && !section.classList.contains("hidden"));
   }
 
-  // Durante la descarga y mientras el ✓ de Completado siga en #dl-bar,
-  // solo manda #dl-bar: un "100% Listo" junto a "✓" engaña (doble barra).
-  const dlBar = $("dl-bar");
-  const dlBarVisible = !!(dlBar && !dlBar.classList.contains("hidden"));
-  const dlDone = dlBarVisible && dlBar.classList.contains("is-done");
-  if (dlActive || dlDone) {
+  // Barra única: la capa descarga (dlBarState) manda; si no, listez o scan.
+  // setReadyBar(null) solo limpia la capa ready (no oculta la barra entera).
+  if (dlActive || dlBarState) {
     setReadyBar(null);
+    if (dlBarState) paintMainBar(dlBarState);
   } else {
     setReadyBar(info);
   }
@@ -547,15 +570,6 @@ function applyReadiness() {
     audioBtn.disabled = !info.canDownload || dlActive;
   }
 
-  // scan-bar: solo detección inicial. Si ya hay tarjeta (ready-bar) u idle
-  // (su propia barra), se oculta para no duplicar el mensaje.
-  const idle = $("idle-section");
-  const sectionVisible = section && !section.classList.contains("hidden");
-  const idleVisible = idle && !idle.classList.contains("hidden");
-  if (sectionVisible || idleVisible || ready) {
-    hideScan();
-  }
-
   const hint = $("playing-hint");
   if (hint) {
     if (info.hint && !ready) {
@@ -566,6 +580,7 @@ function applyReadiness() {
     }
   }
 
+  refreshMainBar();
   return info;
 }
 
@@ -990,6 +1005,10 @@ function renderPlaying() {
       setReadyBar(null);
       const idleLab = $("idle-label");
       if (idleLab) idleLab.textContent = "Buscando reproducción…";
+      // barra única: capa scan muestra el mensaje de idle
+      setScan("Buscando reproducción…", null, {
+        sub: "Reproduce el vídeo y espera 2–5 s."
+      });
       return;
     }
     idle.classList.add("hidden");
@@ -1489,7 +1508,7 @@ function rowFor(item, kind) {
 }
 
 async function runDownload(item, quality, extra) {
-  // El progreso vive SOLO en #dl-bar; #status se reserva para errores/resultado.
+  // El progreso vive SOLO en la barra única (#main-bar); #status = errores/toast.
   const status = $("status");
   if (status) {
     status.classList.add("hidden");
@@ -1626,7 +1645,7 @@ function trackProgress(id, modeLine, filename, mode) {
     }
     if (st.state === "in_progress") {
       dlActive = true;
-      // progreso SOLO en dl-bar (status no se duplica)
+      // progreso SOLO en la barra única (status no se duplica)
       const hasTotal = st.total > 0;
       const pct = hasTotal ? Math.min(100, (st.bytes / st.total) * 100) : null;
       const prog = hasTotal
@@ -1677,7 +1696,7 @@ function finishDlOk(modeLine, filename, mode) {
     clearInterval(resumeTimer);
     resumeTimer = null;
   }
-  // resultado solo en dl-bar; status se usa como toast breve si hay modeLine
+  // resultado solo en la barra; status = toast breve si hay modeLine
   const status = $("status");
   if (status && modeLine) {
     status.classList.remove("hidden", "error");
@@ -1702,7 +1721,7 @@ function finishDlOk(modeLine, filename, mode) {
     setDlBar({ show: false });
     applyReadiness();
   }, 4000);
-  // dlActive=false pero dl-bar sigue en is-done → applyReadiness NO muestra ready-bar aún
+  // dlActive=false pero la barra sigue en is-done → refreshMainBar no pinta listez aún
   applyReadiness();
   restartStatePoll();
 }
