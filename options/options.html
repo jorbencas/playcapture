@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Opciones — PlayCapture</title>
+  <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+  <main>
+    <header>
+      <img src="../icons/icon48.png" alt="" width="32" height="32" />
+      <div>
+        <h1>PlayCapture</h1>
+        <p class="muted">Opciones de descarga</p>
+      </div>
+    </header>
+
+    <form id="form">
+      <fieldset>
+        <legend>Nombre y destino</legend>
+
+        <label for="filenamePrefix">Prefijo de nombre</label>
+        <input
+          type="text"
+          id="filenamePrefix"
+          placeholder="p. ej. película_"
+          maxlength="60"
+          autocomplete="off"
+        />
+        <p class="help">Se antepondrá al nombre de cada archivo descargado.</p>
+
+        <label for="subfolder">Subcarpeta en Descargas</label>
+        <input
+          type="text"
+          id="subfolder"
+          placeholder="p. ej. PlayCapture (vacío = raíz de Descargas)"
+          maxlength="80"
+          autocomplete="off"
+        />
+        <p class="help">Relativa a la carpeta de descargas del navegador. No uses <code>..</code>.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Automatización</legend>
+
+        <label class="check">
+          <input type="checkbox" id="autoDownloadOnPause" />
+          <span>Descargar automáticamente al pausar el vídeo</span>
+        </label>
+        <p class="help">
+          Cuando pauses el vídeo en reproducción, PlayCapture iniciará la descarga
+          una sola vez (no se repite si vuelves a pausar el mismo tramo).
+        </p>
+      </fieldset>
+
+      <div class="actions">
+        <button type="submit" class="btn main">Guardar</button>
+        <button type="button" id="btn-reset" class="btn">Restablecer</button>
+        <span id="saved" class="saved hidden">✓ Guardado</span>
+      </div>
+    </form>
+  </main>
+  <script src="options.js"></script>
+</body>
+</html>
