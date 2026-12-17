@@ -15,35 +15,28 @@
     <button id="btn-refresh" class="icon-btn" title="Actualizar">⟳</button>
   </header>
 
-  <!-- ÚNICA barra: detección → listez → descarga → ✓ Completado -->
+  <!-- Panel único: vídeo + estado + barra + acciones + error -->
   <div id="main-bar" class="pbar is-wait">
+    <div id="video-row" class="video-row hidden">
+      <span class="badge playing" id="playing-badge">▶ Reproduciendo</span>
+      <span id="source-chip" class="source-chip hidden" title="Tipo de fuente detectada"></span>
+      <span id="playing-meta" class="muted"></span>
+    </div>
+
     <div class="pbar-head">
       <span id="main-label">Buscando vídeo en la pestaña…</span>
       <span id="main-pct" class="pbar-pct"></span>
     </div>
     <div class="pbar-track"><div class="pbar-fill indeterminate" id="main-fill"></div></div>
     <div id="main-sub" class="pbar-sub"></div>
-  </div>
-  <div class="state-legend" aria-hidden="true">
-    <span class="lg-wait">Ámbar: capturando / parcial</span>
-    <span class="lg-ready">Verde: listo (completo)</span>
-    <span class="lg-dl">Azul: descargando</span>
-  </div>
-
-  <section id="playing-section" class="card primary hidden">
-    <div class="row">
-      <span class="badge playing">▶ Reproduciendo</span>
-      <span id="source-chip" class="source-chip hidden" title="Tipo de fuente detectada"></span>
-      <span id="playing-meta" class="muted"></span>
-    </div>
-    <p id="playing-src" class="src mono"></p>
 
     <div id="quality-row" class="quality-row hidden">
       <label for="quality-select">Calidad</label>
       <select id="quality-select" title="Calidad a descargar"></select>
     </div>
+
     <div class="dl-actions">
-      <button id="btn-download-playing" class="btn main">Descargar este vídeo</button>
+      <button id="btn-download-playing" class="btn main waiting" disabled>Esperando detección…</button>
       <button id="btn-audio-mp3" class="icon-btn" title="Extraer solo audio → MP3" type="button">♪</button>
       <button id="btn-rename" class="icon-btn" title="Cambiar nombre del archivo" type="button">✎</button>
     </div>
@@ -51,8 +44,14 @@
       <input id="filename-input" type="text" maxlength="180" placeholder="nombre-del-archivo.mp4" spellcheck="false" />
     </div>
 
-    <p id="playing-hint" class="hint muted hidden"></p>
-  </section>
+    <div id="error-box" class="error-box hidden" role="alert">
+      <div class="error-head">
+        <strong id="error-title">Algo ha fallado</strong>
+        <button type="button" id="error-details-toggle" class="link">Ver detalles</button>
+      </div>
+      <pre id="error-detail" class="error-detail hidden"></pre>
+    </div>
+  </div>
 
   <section id="idle-section" class="card muted-card hidden">
     <p id="idle-label" class="muted">Buscando reproducción…</p>

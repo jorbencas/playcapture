@@ -16,7 +16,7 @@ const DEFAULT_SETTINGS = {
   preferredMaxHeight: 0
 };
 
-// requestId -> {url, tabId} (para cruzar cabeceras con la petición)
+// requestId -> {url, tabId, kind, reqHeaders?, initiator?} (para cruzar cabeceras con la petición)
 const reqMeta = new Map();
 
 // auto-descargas por pestaña: tabId -> ts último auto-download
@@ -152,13 +152,16 @@ function parseRangeParam(url) {
   }
 }
 
-async function noteYtChunk(tabId, url, size, contentType) {
+async function noteYtChunk(tabId, url, size, contentType, reqHeaders, initiator) {
   const state = await getState(tabId);
   if (!state.yt) state.yt = {};
   const key = ytGroupKey(url);
   if (!state.yt[key]) state.yt[key] = { segs: [], size: 0, contentType: "", ts: Date.now() };
   const g = state.yt[key];
   if (g.segs.some((s) => s.url === url)) return;
+  // cabeceras de la petición original (Referer/Origin) → reenviar al re-descargar
+  if (!g.headers && reqHeaders && Object.keys(reqHeaders).length) g.headers = reqHeaders;
+  if (!g.initiator && initiator) g.initiator = initiator;
   const range = parseRangeParam(url);
   g.segs.push({ url, start: range ? range.start : g.segs.length, end: range ? range.end : null, size: size || 0 });
   g.segs.sort((a, b) => a.start - b.start);
@@ -253,6 +256,8 @@ async function addItem(tabId, item) {
   if (existing) {
     if (item.size && !existing.size) existing.size = item.size;
     if (item.contentType && !existing.contentType) existing.contentType = item.contentType;
+    if (item.headers && !existing.headers) existing.headers = item.headers;
+    if (item.initiator && !existing.initiator) existing.initiator = item.initiator;
     if (item.kind === "file" && existing.kind === "segment") existing.kind = "file";
     await setState(tabId, state);
     return;
@@ -299,18 +304,25 @@ chrome.webRequest.onBeforeRequest.addListener(
     // si no, onHeadersReceived nunca llega a noteYtChunk / clasificación por CT.
     const potential = !kind && isPotentialMediaUrl(details.url);
     if (!kind && !potential) return;
+    // Candidatos claros a chunk MSE (range=/googlevideo): NO pre-registrar como
+    // segment/file; onHeadersReceived los mandará a noteYtChunk (agrupa en state.yt).
+    const isMseCandidate =
+      /googlevideo\.com\/videoplayback|\/youtube\.com\/api\/playback/.test(details.url) ||
+      /[?&]range=\d+-/.test(details.url);
     reqMeta.set(details.requestId, {
       url: details.url,
       tabId: details.tabId,
-      kind: kind || null
+      kind: isMseCandidate ? null : kind || null,
+      initiator: details.initiator || details.originUrl || details.documentUrl || ""
     });
-    if (kind) {
+    if (kind && !isMseCandidate) {
       addItem(details.tabId, {
         url: details.url,
         kind,
         ext: extFromUrl(details.url),
         contentType: "",
         size: 0,
+        initiator: details.initiator || details.originUrl || details.documentUrl || "",
         ts: Date.now()
       });
     }
@@ -318,12 +330,38 @@ chrome.webRequest.onBeforeRequest.addListener(
   { urls: ["<all_urls>"] }
 );
 
+// Cabeceras salientes (Referer/Origin/UA) → reenviar al re-descargar segmentos.
+// Sin ellas el CDN responde 403 desde el contexto offscreen (Origin: chrome-extension://…).
+chrome.webRequest.onBeforeSendHeaders.addListener(
+  (details) => {
+    const meta = reqMeta.get(details.requestId);
+    if (!meta) return;
+    const headers = {};
+    for (const h of details.requestHeaders || []) {
+      const n = (h.name || "").toLowerCase();
+      if (n === "referer" || n === "origin" || n === "user-agent" || n === "accept" || n === "accept-language") {
+        // casing canónico para fetch()
+        const canon =
+          n === "referer" ? "Referer" :
+          n === "origin" ? "Origin" :
+          n === "user-agent" ? "User-Agent" :
+          n === "accept" ? "Accept" : "Accept-Language";
+        if (h.value) headers[canon] = h.value;
+      }
+    }
+    if (Object.keys(headers).length) meta.reqHeaders = headers;
+    if (!meta.initiator && details.initiator) meta.initiator = details.initiator;
+  },
+  { urls: ["<all_urls>"] },
+  ["requestHeaders", "extraHeaders"]
+);
+
 chrome.webRequest.onHeadersReceived.addListener(
   (details) => {
     const meta = reqMeta.get(details.requestId);
     reqMeta.delete(details.requestId);
     if (!meta || meta.tabId < 0) return;
-
+    (async () => {
     let ct = "";
     let size = 0;
     let dispName = "";
@@ -344,10 +382,24 @@ chrome.webRequest.onHeadersReceived.addListener(
     // isYoutubeChunk / clasificación por Content-Type.
     let kind = meta.kind != null ? meta.kind : classifyUrl(meta.url);
     const ctExt = extFromContentType(ct);
+    const reqHeaders = meta.reqHeaders || null;
+    const initiator = meta.initiator || "";
 
-    // chunks MSE / YouTube sin extensión
-    if (!kind && isYoutubeChunk(meta.url, ctBase, size)) {
-      noteYtChunk(meta.tabId, meta.url, size, ctBase);
+    // Chunks MSE / YouTube: agrupar en state.yt aunque la URL tenga extensión
+    // (.m4s/.ts → classifyUrl "segment"). Si no, solo hay items kind=segment,
+    // pickDownloadItem devuelve null y el botón queda deshabilitado con
+    // «Capturando… N/…» aunque haya cientos de fragmentos.
+    if (isYoutubeChunk(meta.url, ctBase, size)) {
+      // Quitar el item "segment"/"file" huérfano que pudo crear onBeforeRequest
+      if (kind === "segment" || kind === "file") {
+        try {
+          const st = await getState(meta.tabId);
+          const before = st.items.length;
+          st.items = st.items.filter((i) => i.url !== meta.url);
+          if (st.items.length !== before) await setState(meta.tabId, st);
+        } catch (e) { /* ignore */ }
+      }
+      noteYtChunk(meta.tabId, meta.url, size, ctBase, reqHeaders, initiator);
       return;
     }
 
@@ -378,8 +430,11 @@ chrome.webRequest.onHeadersReceived.addListener(
       contentType: ct,
       size,
       name: dispName,
+      headers: reqHeaders,
+      initiator,
       ts: Date.now()
     });
+    })().catch(() => {});
   },
   { urls: ["<all_urls>"] },
   ["responseHeaders"]
@@ -426,6 +481,7 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
           state.videos = msg.videos.slice(0, 20);
         }
         if (msg.pageTitle) state.pageTitle = msg.pageTitle;
+        if (msg.pageUrl) state.pageUrl = msg.pageUrl;
         await setState(tabId, state);
         await updateBadge(tabId);
 
@@ -667,6 +723,78 @@ function pickDownloadableItem(state) {
 
 // ───────────────────────── descarga ─────────────────────────
 
+// DNR: fijar Referer/Origin en las peticiones del motor (fetch() no puede
+// escribir cabeceras prohibidas; sin ellas el CDN responde 403).
+const DNR_FETCH_RULE_ID = 90001;
+
+function pageOriginOf(pageUrl) {
+  try {
+    return new URL(pageUrl).origin;
+  } catch (e) {
+    return "";
+  }
+}
+
+async function applyFetchIdentity(headers, pageUrl, sampleUrls) {
+  try {
+    const dnr = chrome.declarativeNetRequest;
+    if (!dnr || typeof dnr.updateSessionRules !== "function") return;
+    const referer =
+      (headers && headers.Referer) ||
+      (pageUrl ? pageOriginOf(pageUrl) + "/" : "");
+    const origin = (headers && headers.Origin) || pageOriginOf(pageUrl);
+    const requestHeaders = [];
+    if (referer) requestHeaders.push({ header: "Referer", operation: "set", value: referer });
+    if (origin) requestHeaders.push({ header: "Origin", operation: "set", value: origin });
+    if (!requestHeaders.length) return;
+
+    const domains = [];
+    for (const u of sampleUrls || []) {
+      try {
+        const h = new URL(u).hostname;
+        if (h && domains.indexOf(h) < 0) domains.push(h);
+        if (domains.length >= 20) break;
+      } catch (e) { /* ignore */ }
+    }
+    // Sin dominios → regla amplia (solo durante la descarga). Con dominios
+    // (MSE: todas las URLs las conocemos) se acota para no tocar otras pestañas.
+    const condition = { resourceTypes: ["xmlhttprequest", "other", "media", "sub_frame"] };
+    if (domains.length) condition.requestDomains = domains;
+
+    await dnr.updateSessionRules({
+      removeRuleIds: [DNR_FETCH_RULE_ID],
+      addRules: [
+        {
+          id: DNR_FETCH_RULE_ID,
+          priority: 1,
+          action: { type: "modifyHeaders", requestHeaders },
+          condition
+        }
+      ]
+    });
+  } catch (e) {
+    console.warn("PlayCapture: no se pudieron fijar cabeceras DNR", e);
+  }
+}
+
+async function clearFetchIdentity() {
+  try {
+    const dnr = chrome.declarativeNetRequest;
+    if (!dnr || typeof dnr.updateSessionRules !== "function") return;
+    await dnr.updateSessionRules({ removeRuleIds: [DNR_FETCH_RULE_ID] });
+  } catch (e) { /* ignore */ }
+}
+
+async function state0PageUrl(tabId) {
+  if (tabId == null || tabId < 0) return "";
+  try {
+    const st = await getState(tabId);
+    return st.pageUrl || "";
+  } catch (e) {
+    return "";
+  }
+}
+
 async function applyFilename(name, settings) {
   let out = sanitizeFilename(name);
   if (settings.filenamePrefix) {
@@ -776,15 +904,24 @@ async function startDownload(item, pageTitle, tabId, quality, filenameOverride, 
     const isProbablyMedia = looksVideo && !/\.(zip|rar|7z|pdf|jpg|jpeg|png|gif|svg|css|js|json|xml|html?)$/i.test(item.url);
     if (isProbablyMedia) {
       try {
+        await applyFetchIdentity(
+          item.headers || null,
+          item.initiator || (await state0PageUrl(tabId)) || "",
+          [item.url]
+        );
         return await downloadViaAssembler({
           type: "FILE_ASSEMBLE",
           url: item.url,
           filename,
-          audioOnly: jobAudio
+          audioOnly: jobAudio,
+          headers: item.headers || null,
+          pageUrl: item.initiator || (await state0PageUrl(tabId)) || ""
         });
       } catch (e) {
         console.warn("PlayCapture: re-encode directo falló, descarga cruda", e);
         // fallback: descarga cruda
+      } finally {
+        await clearFetchIdentity();
       }
     }
     const id = await chrome.downloads.download({
@@ -797,23 +934,40 @@ async function startDownload(item, pageTitle, tabId, quality, filenameOverride, 
 
   if (item.kind === "manifest") {
     const ext = (item.ext || extFromUrl(item.url) || "").toLowerCase();
+    const pageUrl = item.initiator || (await state0PageUrl(tabId)) || "";
+    const headers = item.headers || null;
     if (ext === "m3u8" || /m3u8/i.test(item.url)) {
-      return await downloadViaAssembler({
-        type: "HLS_ASSEMBLE",
-        url: item.url,
-        filename,
-        maxHeight,
-        audioOnly: jobAudio
-      });
+      // segmentos HLS suelen estar en otro host que el manifiesto → regla amplia
+      await applyFetchIdentity(headers, pageUrl, []);
+      try {
+        return await downloadViaAssembler({
+          type: "HLS_ASSEMBLE",
+          url: item.url,
+          filename,
+          maxHeight,
+          audioOnly: jobAudio,
+          headers,
+          pageUrl
+        });
+      } finally {
+        await clearFetchIdentity();
+      }
     }
     if (ext === "mpd" || /\.mpd/i.test(item.url)) {
-      return await downloadViaAssembler({
-        type: "DASH_ASSEMBLE",
-        url: item.url,
-        filename,
-        maxHeight,
-        audioOnly: jobAudio
-      });
+      await applyFetchIdentity(headers, pageUrl, []);
+      try {
+        return await downloadViaAssembler({
+          type: "DASH_ASSEMBLE",
+          url: item.url,
+          filename,
+          maxHeight,
+          audioOnly: jobAudio,
+          headers,
+          pageUrl
+        });
+      } finally {
+        await clearFetchIdentity();
+      }
     }
     throw new Error("Tipo de manifiesto no soportado");
   }
@@ -837,7 +991,9 @@ async function startDownload(item, pageTitle, tabId, quality, filenameOverride, 
       type: "MSE_ASSEMBLE",
       segs: group.segs,
       filename,
-      audioOnly: jobAudio
+      audioOnly: jobAudio,
+      headers: group.headers || null,
+      pageUrl: group.initiator || state.pageUrl || ""
     };
     // si es vídeo, intentar traer también la pista de audio del mismo contenido
     const isAudioTrack =
@@ -847,9 +1003,40 @@ async function startDownload(item, pageTitle, tabId, quality, filenameOverride, 
       if (audio && audio.segs && audio.segs.length) {
         job.audioSegs = audio.segs;
         job.audioMime = audio.contentType || "";
+        job.audioHeaders = audio.headers || null;
       }
     }
-    return await downloadViaAssembler(job);
+    // MSE: conocemos todas las URLs → acotar la regla DNR a sus hosts
+    const sample = [];
+    const seenHosts = {};
+    for (const s of group.segs) {
+      try {
+        const h = new URL(s.url).hostname;
+        if (h && !seenHosts[h]) {
+          seenHosts[h] = 1;
+          sample.push(s.url);
+        }
+      } catch (e) { /* ignore */ }
+      if (sample.length >= 20) break;
+    }
+    if (job.audioSegs) {
+      for (const s of job.audioSegs) {
+        try {
+          const h = new URL(s.url).hostname;
+          if (h && !seenHosts[h]) {
+            seenHosts[h] = 1;
+            sample.push(s.url);
+          }
+        } catch (e) { /* ignore */ }
+        if (sample.length >= 20) break;
+      }
+    }
+    await applyFetchIdentity(job.headers, job.pageUrl, sample);
+    try {
+      return await downloadViaAssembler(job);
+    } finally {
+      await clearFetchIdentity();
+    }
   }
 
   throw new Error("Este elemento es un fragmento; descarga el manifiesto o el archivo completo");

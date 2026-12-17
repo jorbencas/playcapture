@@ -13,28 +13,58 @@ async function fetchText(url, headers) {
   return res.text();
 }
 
-async function fetchBytes(url, range) {
-  const headers = {};
+/** Cabeceras reenviadas: las originales (Referer/Origin) + Referer fallback de la página. */
+function mergeFetchHeaders(extra, pageUrl) {
+  const out = {};
+  if (extra && typeof extra === "object") {
+    for (const [k, v] of Object.entries(extra)) {
+      if (v) out[k] = v;
+    }
+  }
+  if (!out.Referer && pageUrl) {
+    try {
+      const u = new URL(pageUrl);
+      out.Referer = u.origin + "/";
+      if (!out.Origin) out.Origin = u.origin;
+    } catch (e) { /* ignore */ }
+  }
+  return out;
+}
+
+async function fetchBytes(url, range, extraHeaders) {
+  const headers = mergeFetchHeaders(extraHeaders);
   if (range) headers.Range = range;
   const res = await fetch(url, { headers, credentials: "include" });
   if (!res.ok && res.status !== 206) {
-    throw new Error(`HTTP ${res.status} al obtener ${shortUrl(url)}`);
+    const err = new Error(`HTTP ${res.status} al obtener ${shortUrl(url)}`);
+    err.status = res.status;
+    throw err;
   }
   return new Uint8Array(await res.arrayBuffer());
 }
 
 // Reintenta fallos transitorios de CDN/red (429/5xx/timeout). 4xx permanentes no.
-async function fetchBytesRetry(url, range, attempts = 3) {
+// En 403: un reintento SIN Range (a veces el CDN rechaza el header) + headers ya incluidos.
+async function fetchBytesRetry(url, range, extraHeaders, attempts = 3) {
   let lastErr;
   for (let i = 0; i < attempts; i++) {
     try {
-      return await fetchBytes(url, range);
+      return await fetchBytes(url, range, extraHeaders);
     } catch (e) {
       lastErr = e;
-      const m = /HTTP (\d+)/.exec(String((e && e.message) || ""));
-      const code = m ? parseInt(m[1], 10) : 0;
+      const code = e && e.status != null
+        ? e.status
+        : parseInt((/HTTP (\d+)/.exec(String((e && e.message) || "")) || [])[1] || "0", 10);
+      // 403 con Range → un intento sin Range antes de rendirnos
+      if (code === 403 && range && i === 0) {
+        try {
+          return await fetchBytes(url, null, extraHeaders);
+        } catch (e2) {
+          lastErr = e2;
+        }
+      }
       const permanent = code >= 400 && code < 500 && code !== 429 && code !== 408;
-      if (permanent || i === attempts - 1) throw e;
+      if (permanent || i === attempts - 1) throw lastErr;
       await new Promise((r) => setTimeout(r, 250 * (i + 1) + Math.random() * 200));
     }
   }
@@ -350,22 +380,23 @@ function variantHasAudio(attrs) {
   return false;
 }
 
-async function downloadHlsPlaylist(mediaUrl, keyHint) {
-  let text = await fetchText(mediaUrl);
+async function downloadHlsPlaylist(mediaUrl, keyHint, jobHeaders, pageUrl) {
+  const hdrs = mergeFetchHeaders(jobHeaders, pageUrl);
+  let text = await fetchText(mediaUrl, hdrs);
   let currentUrl = mediaUrl;
   if (/#EXT-X-STREAM-INF/.test(text)) {
     const variants = parseMaster(text, mediaUrl);
     if (!variants.length) throw new Error("Master playlist sin variantes");
     variants.sort((a, b) => b.bandwidth - a.bandwidth);
     currentUrl = variants[0].url;
-    text = await fetchText(currentUrl);
+    text = await fetchText(currentUrl, hdrs);
   }
   const media = parseMedia(text, currentUrl);
   if (!media.segments.length) throw new Error("Playlist sin segmentos");
 
   let initBytes = null;
   if (media.init) {
-    initBytes = await fetchBytesRetry(media.init.url, rangeToHeader(media.init.range));
+    initBytes = await fetchBytesRetry(media.init.url, rangeToHeader(media.init.range), hdrs);
     if (media.key) initBytes = await decryptSegment(initBytes, media.key, 0);
   }
   const parts = initBytes ? [initBytes] : [];
@@ -375,18 +406,22 @@ async function downloadHlsPlaylist(mediaUrl, keyHint) {
   for (let i = 0; i < total; i++) {
     const seg = media.segments[i];
     try {
-      let bytes = await fetchBytesRetry(seg.url, rangeToHeader(seg.range));
+      let bytes = await fetchBytesRetry(seg.url, rangeToHeader(seg.range), hdrs);
       bytes = await decryptSegment(bytes, media.key, seg.mediaSequence);
       parts.push(bytes);
     } catch (e) {
       failed++;
       console.warn("PlayCapture: fallo en segmento", i, e.message);
-      if (failed > Math.max(3, total * 0.1)) {
+      // Tras fetchBytesRetry, los fallos restantes suelen ser URLs caducadas
+      // o CDN hostil. 40% todavía deja un archivo usable; mejor bajar parcial
+      // que abortar la descarga entera.
+      if (failed > Math.max(25, total * 0.4)) {
         throw new Error(`Demasiados segmentos fallidos (${failed}/${total})`);
       }
     }
     if ((i + 1) % 5 === 0 || i === total - 1) {
-      const pct = Math.round(((i + 1) / total) * 100);
+      // 0–90%: el resto (mux/pack) cierra al 100%
+      const pct = Math.round(((i + 1) / total) * 90);
       await reportProgress(`Fragmentos ${i + 1}/${total}…`, pct);
     }
   }
@@ -401,7 +436,8 @@ async function downloadHlsPlaylist(mediaUrl, keyHint) {
 
 async function assembleHls(job) {
   await reportProgress("Leyendo manifiesto…");
-  let text = await fetchText(job.url);
+  const hdrs = mergeFetchHeaders(job.headers, job.pageUrl);
+  let text = await fetchText(job.url, hdrs);
   let mediaUrl = job.url;
   let variant = null;
   let audioMedia = null;
@@ -426,11 +462,11 @@ async function assembleHls(job) {
     }
 
     await reportProgress("Seleccionando calidad…");
-    text = await fetchText(mediaUrl);
+    text = await fetchText(mediaUrl, hdrs);
   }
 
   await reportProgress("Descargando segmentos…");
-  const video = await downloadHlsPlaylist(mediaUrl, "video");
+  const video = await downloadHlsPlaylist(mediaUrl, "video", job.headers, job.pageUrl);
   if (!video.endlist) {
     console.warn("PlayCapture: playlist en directo (sin EXT-X-ENDLIST)");
   }
@@ -443,7 +479,7 @@ async function assembleHls(job) {
   // Solo audio (MP3): si hay pista aparte, solo esa; si no, extraer del muxed
   if (audioOnly && audioMedia) {
     try {
-      const audio = await downloadHlsPlaylist(audioMedia.url, "audio");
+      const audio = await downloadHlsPlaylist(audioMedia.url, "audio", job.headers, job.pageUrl);
       const aParts = audio.parts;
       files.push({
         parts: aParts,
@@ -469,7 +505,7 @@ async function assembleHls(job) {
 
   if (audioMedia) {
     try {
-      const audio = await downloadHlsPlaylist(audioMedia.url, "audio");
+      const audio = await downloadHlsPlaylist(audioMedia.url, "audio", job.headers, job.pageUrl);
       const aExt = audio.isTs ? "ts" : "m4a";
       files.push({
         parts: audio.parts,
@@ -775,7 +811,8 @@ async function muxTracksToSingle(files, baseFilename) {
           }
           phase = "reencode-after-copy-fail";
           const { args: outArgs } = telegramOutputArgs(null, outName);
-          await reportProgress("Re-encode H.264 (puede tardar)…", 0);
+          // null = indeterminate hasta que ffmpeg emita progress (0% congelaba la barra)
+          await reportProgress("Re-encode H.264 (puede tardar)…", null);
           try {
             code = await execWithFfProgress(ff, [...inNames.flatMap((n) => ["-i", n]), ...(mapArgs.length ? mapArgs : []), ...outArgs], 600000, "Re-encode");
           } finally {
@@ -789,7 +826,7 @@ async function muxTracksToSingle(files, baseFilename) {
         phase = "reencode";
         const { args: outArgs } = telegramOutputArgs(null, outName);
         const args = [...setupArgs, ...mapArgs, ...outArgs];
-        await reportProgress("Re-encode H.264 (puede tardar)…", 0);
+        await reportProgress("Re-encode H.264 (puede tardar)…", null);
         try {
           code = await execWithFfProgress(ff, args, 600000, "Re-encode");
         } finally {
@@ -840,6 +877,7 @@ async function muxTracksToSingle(files, baseFilename) {
       const mime = hasVideo ? "video/mp4" : (files[files.length - 1].mime || "audio/mp4");
       const filename = ensureExt(sanitize(baseFilename), outExt);
       const blobUrl = registerBlob([u8], mime);
+      await reportProgress("Archivo listo", 100);
       const mode = usedCopyPath
         ? "mux -c copy (ya era H.264+AAC) · listo p/Telegram"
         : usedCopyFallback
@@ -881,7 +919,7 @@ async function normalizeSingleForTelegram(file, baseFilename) {
         const { args: copyArgs } = telegramOutputArgs(probe, outName, { allowCopy: true });
         code = await ff.exec(["-i", inName, ...copyArgs], 120000);
       } else {
-        await reportProgress("Re-encode H.264 (puede tardar)…", 0);
+        await reportProgress("Re-encode H.264 (puede tardar)…", null);
         const { args: outArgs } = telegramOutputArgs(null, outName);
         code = await execWithFfProgress(ff, ["-i", inName, ...outArgs], 600000, "Re-encode");
         if (code !== 0) {
@@ -905,6 +943,7 @@ async function normalizeSingleForTelegram(file, baseFilename) {
     const mime = "video/mp4";
     const filename = ensureExt(sanitize(baseFilename || file.filename), "mp4");
     const blobUrl = registerBlob([u8], mime);
+    await reportProgress("Archivo listo", 100);
     return {
       ok: true,
       blobUrl,
@@ -923,6 +962,8 @@ async function packFiles(files, mode, opts = {}) {
   const base =
     sanitize(opts.base || files[0].filename || "video").replace(/\.[a-z0-9]{2,5}$/i, "");
 
+  await reportProgress("Preparando archivo…", 92);
+
   // Extraer solo audio → MP3 (estilo VDH "download audio")
   if (opts.audioOnly === "mp3" || opts.audioOnly === true) {
     try {
@@ -937,6 +978,7 @@ async function packFiles(files, mode, opts = {}) {
         if (pick.length === 1 && !(pick[0].mime || "").startsWith("video/")) {
           const f = pick[0];
           const blobUrl = registerBlob(f.parts, f.mime);
+          await reportProgress("Archivo listo", 100);
           return {
             ok: true,
             blobUrl,
@@ -950,14 +992,15 @@ async function packFiles(files, mode, opts = {}) {
   }
 
   try {
-    await reportProgress("Preparando archivo…", null);
     if (files.length === 1) {
       return await normalizeSingleForTelegram(files[0], base);
     }
     return await muxTracksToSingle(files, base);
   } catch (e) {
     console.warn("PlayCapture: normalización Telegram falló, archivo crudo", e.message);
-    return packFilesSync(files, mode + " (sin normalizar)");
+    const packed = packFilesSync(files, mode + " (sin normalizar)");
+    await reportProgress("Archivo listo", 100);
+    return packed;
   }
 }
 
@@ -997,6 +1040,7 @@ async function extractAudioToMp3(files, baseFilename) {
       outName
     ];
 
+    await reportProgress("Extrayendo audio → MP3…", null);
     let code = -1;
     try {
       code = await ff.exec(args, 300000);
@@ -1013,6 +1057,7 @@ async function extractAudioToMp3(files, baseFilename) {
             try { await ff.deleteFile(n); } catch (e) { /* ignore */ }
           }
           const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
+          await reportProgress("Archivo listo", 100);
           return {
             ok: true,
             blobUrl: registerBlob([u8], "audio/mp4"),
@@ -1031,6 +1076,7 @@ async function extractAudioToMp3(files, baseFilename) {
     const data = await ff.readFile(outName);
     try { await ff.deleteFile(outName); } catch (e) { /* ignore */ }
     const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
+    await reportProgress("Archivo listo", 100);
     return {
       ok: true,
       blobUrl: registerBlob([u8], "audio/mpeg"),
@@ -1148,7 +1194,8 @@ function classifyRep(rep, as, period) {
 
 async function assembleDash(job) {
   await reportProgress("Leyendo manifiesto DASH…");
-  const xmlText = await fetchText(job.url);
+  const hdrs = mergeFetchHeaders(job.headers, job.pageUrl);
+  const xmlText = await fetchText(job.url, hdrs);
   const doc = new DOMParser().parseFromString(xmlText, "application/xml");
   if (doc.querySelector("parsererror")) throw new Error("MPD inválido");
 
@@ -1272,7 +1319,7 @@ async function assembleDash(job) {
         .filter(Boolean)
         .map((u) => resolveUrl(repUrl, u));
       if (!segUrls.length) throw new Error("SegmentList vacío");
-      return await concatTrack(initUrl, segUrls, mime, filename);
+      return await concatTrack(initUrl, segUrls, mime, filename, job.headers, job.pageUrl);
     }
 
     if (template) {
@@ -1363,11 +1410,11 @@ async function assembleDash(job) {
         const u = applyNum(mediaPattern, seg.n).split(TIME).join(String(seg.t));
         return resolveUrl(repUrl, u);
       });
-      return await concatTrack(initUrl, segUrls, mime, filename);
+      return await concatTrack(initUrl, segUrls, mime, filename, job.headers, job.pageUrl);
     }
 
     if (repBase && textOf(repBase)) {
-      const bytes = await fetchBytes(repUrl);
+      const bytes = await fetchBytes(repUrl, null, hdrs);
       const ext = extFromMime(mime);
       return {
         parts: [bytes],
@@ -1379,7 +1426,7 @@ async function assembleDash(job) {
 
     // BaseURL en AdaptationSet/Period sin Representation BaseURL
     if (periodBase || asBase) {
-      const bytes = await fetchBytes(repUrl);
+      const bytes = await fetchBytes(repUrl, null, hdrs);
       const ext = extFromMime(mime);
       return {
         parts: [bytes],
@@ -1432,22 +1479,23 @@ async function assembleDash(job) {
   );
 }
 
-async function concatTrack(initUrl, segUrls, mime, filename) {
+async function concatTrack(initUrl, segUrls, mime, filename, jobHeaders, pageUrl) {
   const parts = [];
-  if (initUrl) parts.push(await fetchBytesRetry(initUrl));
+  const cHdrs = mergeFetchHeaders(jobHeaders, pageUrl);
+  if (initUrl) parts.push(await fetchBytesRetry(initUrl, null, cHdrs));
   let failed = 0;
   const total = segUrls.length;
   for (let i = 0; i < total; i++) {
     try {
-      parts.push(await fetchBytesRetry(segUrls[i]));
+      parts.push(await fetchBytesRetry(segUrls[i], null, cHdrs));
     } catch (e) {
       failed++;
-      if (failed > Math.max(3, total * 0.1)) {
+      if (failed > Math.max(25, total * 0.4)) {
         throw new Error(`Demasiados fragmentos fallidos (${failed}/${total})`);
       }
     }
     if ((i + 1) % 5 === 0 || i === total - 1) {
-      const pct = Math.round(((i + 1) / total) * 100);
+      const pct = Math.round(((i + 1) / total) * 90);
       await reportProgress(`Fragmentos ${i + 1}/${total}…`, pct);
     }
   }
@@ -1480,29 +1528,37 @@ function extFromMime(mime) {
 
 // ───────────────────────── MSE (YouTube / videoplayback) ─────────────────────────
 
-async function fetchSegs(segs) {
+async function fetchSegs(segs, jobHeaders, pageUrl) {
   const parts = [];
   let failed = 0;
+  const baseHeaders = mergeFetchHeaders(jobHeaders, pageUrl);
   const sorted = segs.slice().sort((a, b) => (a.start || 0) - (b.start || 0));
-  for (let i = 0; i < sorted.length; i++) {
+  const total = sorted.length;
+  // Escala 0–90%: el 10% restante es empaquetado/mux (evita barra en 100%
+  // y luego salto a indeterminate al entrar en packFiles).
+  for (let i = 0; i < total; i++) {
     const s = sorted[i];
-    if (i % 5 === 0) {
-      await reportProgress(`Fragmentos ${i + 1}/${sorted.length}…`, Math.round(((i) / sorted.length) * 80));
+    if (i === 0 || i % 5 === 0 || i === total - 1) {
+      const pct = Math.round((i / total) * 90);
+      await reportProgress(`Fragmentos ${i + 1}/${total}…`, pct);
     }
     try {
       let range = null;
       if (s.start != null && s.end != null && s.end > s.start) {
         range = `bytes=${s.start}-${s.end}`;
       }
-      parts.push(await fetchBytesRetry(s.url, range));
+      parts.push(await fetchBytesRetry(s.url, range, baseHeaders));
     } catch (e) {
       failed++;
-      if (failed > Math.max(3, sorted.length * 0.15)) {
-        throw new Error(`Demasiados fragmentos fallidos (${failed}/${sorted.length})`);
+      // URLs MSE (YouTube) caducan a menudo: se tolera hasta ~45% de fallos
+      // (180/719 ≈ 25% ha de seguir siendo descargable)
+      if (failed > Math.max(50, total * 0.45)) {
+        throw new Error(`Demasiados fragmentos fallidos (${failed}/${total})`);
       }
     }
   }
   if (!parts.length) throw new Error("Ningún fragmento MSE se pudo descargar");
+  await reportProgress(`Fragmentos ${total}/${total}…`, 90);
   return parts;
 }
 
@@ -1510,8 +1566,8 @@ async function assembleMse(job) {
   const segs = Array.isArray(job.segs) ? job.segs.slice() : [];
   if (!segs.length) throw new Error("Grupo MSE sin segmentos");
 
-  await reportProgress(`Descargando ${segs.length} fragmentos…`, null);
-  const parts = await fetchSegs(segs);
+  await reportProgress(`Descargando ${segs.length} fragmentos…`, 0);
+  const parts = await fetchSegs(segs, job.headers, job.pageUrl);
   const base = sanitize(job.filename || "video").replace(/\.[a-z0-9]{2,5}$/i, "");
   const isTs = !/mp4|cmfv|init/i.test(String(job.filename || ""));
   const ext = /\.(ts)$/i.test(String(job.filename || "")) ? "ts" : "mp4";
@@ -1530,7 +1586,7 @@ async function assembleMse(job) {
   const audioSegs = Array.isArray(job.audioSegs) ? job.audioSegs : [];
   if (audioSegs.length) {
     try {
-      const aParts = await fetchSegs(audioSegs);
+      const aParts = await fetchSegs(audioSegs, job.audioHeaders || job.headers, job.pageUrl);
       const aMime = /webm|opus/i.test(String(job.audioMime || "")) ? "audio/webm" : "audio/mp4";
       const aExt = aMime === "audio/webm" ? "webm" : "m4a";
       files.push({
@@ -1556,9 +1612,10 @@ async function assembleMse(job) {
 async function assembleFile(job) {
   const url = job.url;
   if (!url || !/^https?:/i.test(url)) throw new Error("URL de archivo no válida");
-  await reportProgress("Descargando archivo…");
-  const bytes = await fetchBytes(url);
+  await reportProgress("Descargando archivo…", 0);
+  const bytes = await fetchBytes(url, null, mergeFetchHeaders(job.headers, job.pageUrl));
   if (!bytes || !bytes.length) throw new Error("Archivo vacío o no accesible");
+  await reportProgress("Preparando archivo…", 92);
   const ext = extFromUrlLocal(url) || "mp4";
   const mime =
     /webm/i.test(ext) ? "video/webm" :

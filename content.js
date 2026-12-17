@@ -79,7 +79,8 @@
           videos,
           reset,
           reason: reason || "",
-          pageTitle: document.title
+          pageTitle: document.title,
+          pageUrl: location.href
         })
         .catch(() => {});
     } catch (e) {

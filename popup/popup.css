@@ -60,9 +60,39 @@ header .muted {
   margin-bottom: 12px;
 }
 .card.primary { border: 1px solid var(--accent); }
-.card.primary.ready-ok { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.25); }
-.card.primary.ready-wait { border-color: var(--warn); }
+.card.primary.ready-ok,
+.pbar.ready-ok {
+  border-color: rgba(34, 197, 94, 0.55);
+  box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.25);
+}
+.card.primary.ready-wait,
+.pbar.ready-wait {
+  border-color: rgba(245, 158, 11, 0.55);
+}
 .muted-card { color: var(--muted); font-size: 13px; }
+
+/* Identidad del vídeo dentro del panel (1 línea) */
+.video-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  flex-wrap: wrap;
+}
+.video-row #playing-meta {
+  margin-left: auto;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.video-row.hidden { display: none !important; }
+
+.pbar { padding: 8px 10px; }
+.pbar-head { margin-bottom: 4px; }
+.pbar-sub { margin-top: 3px; }
+.pbar .dl-actions { margin-top: 8px; }
+.pbar .quality-row { margin-bottom: 6px; }
 
 .row {
   display: flex;
@@ -85,7 +115,7 @@ header .muted {
 .badge.file { background: #334155; color: var(--text); }
 .badge.seg { background: #3f3f46; color: var(--muted); }
 
-/* Chip de tipo de fuente: HLS / DASH / MSE / Directo */
+/* Chip de tipo de fuente: HLS / DASH / MSE / Directo (en el panel) */
 .source-chip {
   font-size: 10px;
   font-weight: 800;
@@ -96,7 +126,7 @@ header .muted {
   background: #334155;
   color: var(--text);
   border: 1px solid #475569;
-  margin-left: auto;
+  flex-shrink: 0;
 }
 .source-chip[data-source="HLS"],
 .source-chip[data-source="M3U8"] {
@@ -122,28 +152,6 @@ header .muted {
 }
 .source-chip.hidden { display: none; }
 
-/* Leyenda de estados bajo la barra (ámbar/verde) */
-.state-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  margin: -4px 0 10px;
-  font-size: 11px;
-  color: var(--muted);
-}
-.state-legend span::before {
-  content: "";
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  margin-right: 4px;
-  vertical-align: middle;
-}
-.state-legend .lg-wait::before { background: var(--warn); }
-.state-legend .lg-ready::before { background: var(--accent); }
-.state-legend .lg-dl::before { background: var(--accent-2); }
-
 .muted { color: var(--muted); font-size: 12px; }
 .mono {
   font-family: ui-monospace, "Cascadia Code", Menlo, monospace;
@@ -153,13 +161,13 @@ header .muted {
   margin-bottom: 10px;
 }
 
-/* ── Barra única de progreso (detección → listez → descarga) ── */
+/* ── Panel único: barra + acciones + error ── */
 .pbar {
   margin-bottom: 12px;
-  padding: 8px 10px;
+  padding: 10px;
   background: rgba(15, 23, 42, 0.55);
   border: 1px solid #334155;
-  border-radius: 8px;
+  border-radius: var(--radius);
 }
 .pbar.is-ready {
   border-color: rgba(34, 197, 94, 0.45);
@@ -184,12 +192,18 @@ header .muted {
 
 .pbar-head {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
   gap: 8px;
   margin-bottom: 6px;
   font-size: 12px;
   font-weight: 600;
+}
+.pbar-head #main-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .pbar-pct {
   font-variant-numeric: tabular-nums;
@@ -244,6 +258,39 @@ header .muted {
 }
 .pbar-sub:empty { display: none; }
 
+/* Error dentro del panel: mensaje llano + detalle técnico colapsable */
+.error-box {
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-radius: 8px;
+  font-size: 12px;
+  color: #fecaca;
+}
+.error-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.error-head .link { flex-shrink: 0; font-size: 11px; }
+.error-detail {
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: rgba(15, 23, 42, 0.65);
+  border-radius: 6px;
+  font-family: ui-monospace, "Cascadia Code", Menlo, monospace;
+  font-size: 11px;
+  color: #fecaca;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 96px;
+  overflow-y: auto;
+}
+.error-detail:empty { display: none; }
+.error-box.hidden { display: none !important; }
+
 /* ── Botones ── */
 .btn {
   display: block;
@@ -285,7 +332,7 @@ header .muted {
   white-space: nowrap;
 }
 
-.hint { margin-top: 8px; font-size: 12px; }
+.hint { margin-top: 6px; font-size: 12px; margin-bottom: 0; }
 
 .quality-row {
   display: flex;

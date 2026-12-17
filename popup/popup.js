@@ -14,6 +14,8 @@ let dlActive = false;      // hay descarga en curso (no pisar su UI)
 let ready = false;         // vídeo listo para descargar (acelera/slow polling)
 let dlHideTimer = null;    // setTimeout que vuelve a listez tras ✓ Completado
 let downloadStartTs = 0;   // token: ignora pc_progress anterior a esta descarga
+let dlGen = 0;             // generación de descarga: progTimer no pisa trackProgress
+let engineSubBase = "";    // sub base durante ensamblado (filename / mp3)
 
 /** Borra progreso residual del motor para que la barra no arranque en 100%. */
 async function clearEngineProgress() {
@@ -132,12 +134,15 @@ async function resumeDownloadIfNeeded() {
     }
 
     // phase === "start": aún ensamblando → seguir progreso y esperar id
+    engineSubBase = job.audioOnly === "mp3"
+      ? "Extrayendo audio → MP3"
+      : (job.filename || "");
     setDlBar({
       show: true,
       mode: "is-active",
       label: "Ensamblando stream…",
       pct: 0,
-      sub: job.audioOnly === "mp3" ? "Extrayendo audio → MP3" : "",
+      sub: engineSubBase,
       indeterminate: true
     });
     applyReadiness();
@@ -158,7 +163,7 @@ async function resumeDownloadIfNeeded() {
             mode: "is-active",
             label: p.phase || "Ensamblando stream…",
             pct: p.pct == null ? null : p.pct,
-            sub: job.audioOnly === "mp3" ? "Extrayendo audio → MP3" : "",
+            sub: engineSubBase,
             indeterminate: p.pct == null
           });
         }
@@ -299,9 +304,9 @@ function refreshMainBar() {
     paintMainBar(dlBarState);
     return;
   }
-  const section = $("playing-section");
-  const sectionVisible = !!(section && !section.classList.contains("hidden"));
-  if (sectionVisible && readyBarState) {
+  const videoRow = $("video-row");
+  const videoVisible = !!(videoRow && !videoRow.classList.contains("hidden"));
+  if (videoVisible && readyBarState) {
     paintMainBar(readyBarState);
     return;
   }
@@ -526,7 +531,7 @@ function computeReadiness() {
       ready: true,
       label: "Listo para descargar",
       pct: 100,
-      sub: "Fuente directa · se baja el archivo completo de red.",
+      sub: "",
       mode: "is-ready",
       indeterminate: false,
       canDownload: true,
@@ -536,15 +541,13 @@ function computeReadiness() {
   }
 
   // Manifiesto (HLS/DASH): la descarga trae todos los segmentos de red.
-  // "Listo" = se puede pulsar Descargar; NO = descarga instantánea
-  // (bajar segmentos + ffmpeg puede tardar; el progreso va en la barra única).
   if (manifests.length > 0) {
     const ext = (manifests[0].ext || "").toUpperCase() || "STREAM";
     return {
       ready: true,
       label: "Listo para descargar",
       pct: 100,
-      sub: `Manifiesto ${ext} · todos los segmentos se bajan de red.`,
+      sub: "",
       mode: "is-ready",
       indeterminate: false,
       canDownload: true,
@@ -554,14 +557,12 @@ function computeReadiness() {
   }
 
   // MSE / blobs:
-  // - fragmentos suficientes → descarga habilitada (ámbar unificado; no exige ended)
+  // - fragmentos suficientes → descarga habilitada (ámbar; no exige ended)
   // - reproducción completada → verde «Listo»
   // - aún faltan → ámbar de espera (barra y botón con el mismo mensaje)
   if (isMseSource || (!manifests.length && (hasMinSegs || totalSegs > 0))) {
     const segs = mseStreamSegs || (ytBest ? ytBest.segs : totalSegs);
     const source = "MSE";
-
-    // Gate extra: solo habilitar si hay item real que enviar
     const canPick = !!pickDownloadItem(st, { ytKey: "" }, "");
 
     if (playbackDone && (hasMinSegs || (ytBest && ytBest.segs > 0))) {
@@ -569,7 +570,7 @@ function computeReadiness() {
         ready: true,
         label: "Listo para descargar",
         pct: 100,
-        sub: `Reproducción completada · ${segs} fragmentos listos (puede ser parcial).`,
+        sub: "",
         mode: "is-ready",
         indeterminate: false,
         canDownload: canPick,
@@ -581,29 +582,28 @@ function computeReadiness() {
     if (playbackDone && !hasMinSegs && totalSegs === 0) {
       return {
         ready: false,
-        label: "Sin fragmentos capturados",
+        label: "Sin fragmentos",
         pct: 0,
-        sub: "El stream no emitió segmentos utilizables.",
+        sub: "Vuelve a reproducir y pulsa ⟳.",
         mode: "is-wait",
         indeterminate: false,
         canDownload: false,
         source,
         waitLabel: "Esperando detección…",
-        hint: "Vuelve a reproducir el vídeo y pulsa ⟳."
+        hint: ""
       };
     }
 
-    // Ámbar unificado: con Mín. fragmentos ya se puede descargar
+    // Ámbar: con mínimo de fragmentos ya se puede descargar
     if (hasMinSegs && canPick) {
-      const amberLabel = `${segs} fragmentos listos · descarga disponible`;
       return {
         ready: false,
-        label: amberLabel,
+        label: "Ya puedes descargar",
         pct: playbackPct,
         sub:
           dur > 0 && playbackPct != null
-            ? `${fmtDur(cur)} / ${fmtDur(dur)} · sigue reproduciendo para capturar más`
-            : "Puedes descargar ahora; seguir reproduciendo captura más.",
+            ? `${segs} fragmentos · quedan ${fmtDur(Math.max(0, dur - cur))}`
+            : `${segs} fragmentos listos`,
         mode: "is-wait",
         indeterminate: playbackPct == null,
         canDownload: true,
@@ -612,9 +612,8 @@ function computeReadiness() {
       };
     }
 
-    // Ámbar de espera: barra, botón y hint dicen lo mismo
     const waitLabel = "Esperando más fragmentos…";
-    const waitMsg = `Capturando fragmentos… ${segs} (mín. ${MSE_MIN_SEGS})`;
+    const waitMsg = `Capturando… ${segs}/${Math.max(segs + 1, MSE_MIN_SEGS)}`;
 
     if (dur > 0 && playbackPct != null) {
       const remain = Math.max(0, dur - cur);
@@ -622,13 +621,13 @@ function computeReadiness() {
         ready: false,
         label: waitMsg,
         pct: playbackPct,
-        sub: `${fmtDur(cur)} / ${fmtDur(dur)} · quedan ${fmtDur(remain)}`,
+        sub: `Quedan ${fmtDur(remain)}`,
         mode: "is-wait",
         indeterminate: false,
         canDownload: false,
         source,
         waitLabel,
-        hint: waitMsg
+        hint: ""
       };
     }
 
@@ -637,41 +636,41 @@ function computeReadiness() {
         ready: false,
         label: waitMsg,
         pct: null,
-        sub: "Reproduce un poco más para habilitar la descarga.",
+        sub: "Sigue reproduciendo…",
         mode: "is-wait",
         indeterminate: true,
         canDownload: false,
         source,
         waitLabel,
-        hint: waitMsg
+        hint: ""
       };
     }
 
     return {
       ready: false,
-      label: "Buscando manifiesto o fragmentos…",
+      label: "Buscando fragmentos…",
       pct: null,
-      sub: "Reproduce 3–5 s para que se emita el stream.",
+      sub: "Reproduce unos segundos.",
       mode: "is-wait",
       indeterminate: true,
       canDownload: false,
       source,
       waitLabel: "Esperando detección…",
-      hint: "Este vídeo se ensambla en memoria (MSE). Reproduce unos segundos: la detección es automática."
+      hint: ""
     };
   }
 
   if (playing && !playing.isMse && !playing.isBlob && !playing.src) {
     return {
       ready: false,
-      label: "Vídeo detectado · esperando fuente…",
+      label: "Esperando fuente del vídeo…",
       pct: null,
-      sub: "La página aún no expone la URL del medio.",
+      sub: "",
       mode: "is-wait",
       indeterminate: true,
       canDownload: false,
       waitLabel: "Esperando detección…",
-      hint: "Espera a que el vídeo arranque y pulsa ⟳ si hace falta."
+      hint: ""
     };
   }
 
@@ -684,7 +683,7 @@ function computeReadiness() {
     indeterminate: true,
     canDownload: false,
     waitLabel: "Esperando detección…",
-    hint: "Reproduce el vídeo y espera 2–5 s."
+    hint: ""
   };
 }
 
@@ -692,11 +691,12 @@ function applyReadiness() {
   const info = computeReadiness();
   ready = !!info.ready;
 
-  const section = $("playing-section");
-  const card = section;
-  if (card) {
-    card.classList.toggle("ready-ok", ready);
-    card.classList.toggle("ready-wait", !ready && section && !section.classList.contains("hidden"));
+  const panel = $("main-bar");
+  const videoRow = $("video-row");
+  const videoVisible = !!(videoRow && !videoRow.classList.contains("hidden"));
+  if (panel) {
+    panel.classList.toggle("ready-ok", ready);
+    panel.classList.toggle("ready-wait", !ready && videoVisible);
   }
 
   // Barra única: la capa descarga (dlBarState) manda; si no, listez o scan.
@@ -727,17 +727,7 @@ function applyReadiness() {
     audioBtn.disabled = !info.canDownload || dlActive;
   }
 
-  const hint = $("playing-hint");
-  if (hint) {
-    if (info.hint && !ready) {
-      hint.classList.remove("hidden");
-      hint.textContent = info.hint;
-    } else {
-      hint.classList.add("hidden");
-    }
-  }
-
-  // Chip de tipo de fuente (HLS/DASH/MSE/Directo) junto al badge
+  // Chip de tipo de fuente (HLS/DASH/MSE/Directo) en la fila del vídeo
   const chip = $("source-chip");
   if (chip) {
     if (info.source) {
@@ -805,6 +795,16 @@ function wireUi() {
   if (rename && !rename.dataset.wired) {
     rename.dataset.wired = "1";
     rename.addEventListener("click", onToggleRename);
+  }
+  const errToggle = $("error-details-toggle");
+  if (errToggle && !errToggle.dataset.wired) {
+    errToggle.dataset.wired = "1";
+    errToggle.addEventListener("click", () => {
+      const detail = $("error-detail");
+      if (!detail) return;
+      const open = detail.classList.toggle("hidden");
+      errToggle.textContent = open ? "Ver detalles" : "Ocultar detalles";
+    });
   }
   const audioBtn = $("btn-audio-mp3");
   if (audioBtn && !audioBtn.dataset.wired) {
@@ -981,12 +981,69 @@ async function resolveActiveTab() {
 
 function setStatus(text, kind) {
   const status = $("status");
+  // Errores → caja roja del panel (mensaje llano + detalle crudo)
+  if (kind === "error") {
+    showErrorBox(text);
+    if (status) {
+      status.classList.add("hidden");
+      status.textContent = "";
+      delete status.dataset.source;
+    }
+    return;
+  }
+  clearErrorBox();
   if (!status) return;
   status.classList.remove("hidden", "ok", "error");
   if (kind) status.classList.add(kind);
   status.textContent = text;
   status.dataset.source = "ui";
   delete status.dataset.modeShown;
+}
+
+/** Caja de error dentro del panel: título llano + «Ver detalles» con el crudo. */
+function showErrorBox(raw) {
+  const box = $("error-box");
+  const title = $("error-title");
+  const detail = $("error-detail");
+  if (!box) return;
+  box.classList.remove("hidden");
+  if (title) title.textContent = friendlyError(raw);
+  if (detail) detail.textContent = raw == null ? "" : String(raw);
+}
+
+function clearErrorBox() {
+  const box = $("error-box");
+  const detail = $("error-detail");
+  if (box) box.classList.add("hidden");
+  if (detail) {
+    detail.textContent = "";
+    detail.classList.add("hidden");
+  }
+}
+
+/** Traduce errores técnicos a lenguaje llano (el crudo va en «Ver detalles»). */
+function friendlyError(raw) {
+  const s = raw == null ? "" : String(raw);
+  if (!s) return "Algo ha fallado";
+  if (/Master playlist sin variantes|manifest/i.test(s)) {
+    return "No se pudo leer la lista de calidades del vídeo.";
+  }
+  if (/No hay manifiesto|pickDownloadItem|Cannot read properties of null/i.test(s)) {
+    return "Aún no hay nada listo para descargar. Reproduce unos segundos y pulsa ⟳.";
+  }
+  if (/timeout|Timeout|tiempo agotado/i.test(s)) {
+    return "Tardó demasiado. Pulsa ⟳ para reintentar.";
+  }
+  if (/fetch|network|Failed to fetch|net::/i.test(s)) {
+    return "Error de red al bajar el vídeo. Comprueba tu conexión y reintenta.";
+  }
+  if (/ffmpeg|assemble|ensambl/i.test(s)) {
+    return "No se pudo montar el archivo final. Pulsa ⟳ para reintentar.";
+  }
+  if (/Demasiados segmentos fallidos|Demasiados fragmentos fallidos/i.test(s)) {
+    return "No se pudieron bajar bastantes fragmentos. Comprueba la conexión y reintenta con ⟳.";
+  }
+  return "No se pudo completar la operación.";
 }
 
 async function onRefresh() {
@@ -1162,7 +1219,7 @@ function ytFragmentStats() {
 }
 
 function renderPlaying() {
-  const section = $("playing-section");
+  const videoRow = $("video-row");
   const idle = $("idle-section");
   const playing = state.playing;
 
@@ -1171,69 +1228,47 @@ function renderPlaying() {
       (state.items || []).some((i) => i.kind === "manifest" || i.kind === "mse") ||
       ytFragmentStats().segs > 0;
     if (!anyMedia) {
-      section.classList.add("hidden");
+      if (videoRow) videoRow.classList.add("hidden");
       idle.classList.remove("hidden");
       setReadyBar(null);
       const idleLab = $("idle-label");
       if (idleLab) idleLab.textContent = "Buscando reproducción…";
-      // barra única: capa scan muestra el mensaje de idle
       setScan("Buscando reproducción…", null, {
         sub: "Reproduce el vídeo y espera 2–5 s."
       });
       return;
     }
     idle.classList.add("hidden");
-    section.classList.remove("hidden");
-    const badge = section.querySelector(".badge");
-    badge.textContent = "Streams detectados";
-    badge.classList.remove("playing");
-    $("playing-meta").textContent = "";
-    const streams0 = (state.items || []).filter((i) => i.kind === "manifest" || i.kind === "mse");
-    $("playing-src").textContent = streams0.length
-      ? `stream: ${shortUrl(streams0[0].url)}`
-      : "fragmentos en memoria";
+    if (videoRow) videoRow.classList.remove("hidden");
+    const badge = $("playing-badge");
+    if (badge) {
+      badge.textContent = "Streams detectados";
+      badge.classList.remove("playing");
+    }
+    const meta = $("playing-meta");
+    if (meta) meta.textContent = "";
     return;
   }
   idle.classList.add("hidden");
-  section.classList.remove("hidden");
+  if (videoRow) videoRow.classList.remove("hidden");
 
-  const badge = section.querySelector(".badge");
-  if (playing.paused) {
-    badge.textContent = "En pausa";
-    badge.classList.remove("playing");
-  } else {
-    badge.textContent = "▶ Reproduciendo";
-    badge.classList.add("playing");
+  const badge = $("playing-badge");
+  if (badge) {
+    if (playing.paused) {
+      badge.textContent = "En pausa";
+      badge.classList.remove("playing");
+    } else {
+      badge.textContent = "▶ Reproduciendo";
+      badge.classList.add("playing");
+    }
   }
 
+  // Solo lo esencial en una línea: resolución · duración
   const meta = [];
   if (playing.w && playing.h) meta.push(`${playing.w}×${playing.h}`);
   if (playing.duration) meta.push(fmtDur(playing.duration));
-  const vids = (state.videos || []).length;
-  if (vids > 1) meta.push(`${vids} vídeos en página`);
-  $("playing-meta").textContent = meta.join(" · ");
-
-  const streams = (state.items || []).filter((i) => i.kind === "manifest" || i.kind === "mse");
-  const yt = ytFragmentStats();
-  const segItems = (state.items || []).filter((i) => i.kind === "segment").length;
-  const manifests = (state.items || []).filter((i) => i.kind === "manifest");
-  const mses = (state.items || []).filter((i) => i.kind === "mse");
-  let srcText;
-  if (playing.isBlob || playing.isMse) {
-    if (manifests.length) {
-      srcText = `HLS/DASH: ${shortUrl(manifests[0].url)}`;
-    } else if (mses.length || yt.segs > 0) {
-      const n = mses.reduce((s, i) => s + (i.segCount || 0), 0) || yt.segs;
-      srcText = `MSE en memoria · ${n} fragmentos (${yt.groups || mses.length} grupos)`;
-    } else if (segItems > 0) {
-      srcText = `MSE · ${segItems} segmentos de red`;
-    } else {
-      srcText = "stream en memoria (MSE) — aún sin fragmentos";
-    }
-  } else {
-    srcText = playing.src ? shortUrl(playing.src) : "desconocido";
-  }
-  $("playing-src").textContent = srcText;
+  const metaEl = $("playing-meta");
+  if (metaEl) metaEl.textContent = meta.join(" · ");
 }
 
 function renderVideosBadge() {
@@ -1429,22 +1464,28 @@ async function runDownloadWithMode(mode) {
 
   const st = state || { items: [], playing: null, yt: {}, pageTitle: "" };
   const playing = st.playing;
+  const quality0 = currentQualityPayload();
+  const item0 = pickDownloadItem(st, quality0, mode || "");
+  // Sin reproducción solo aceptamos streams ya capturados (MSE/manifiesto),
+  // no un file directo (ese sí requiere <video> vivo).
   if (!playing && mode !== "mp3") {
-    fail("No hay un vídeo en reproducción. Reproduce unos segundos y vuelve a intentarlo.");
-    return;
+    if (!item0 || item0.kind === "file") {
+      fail("No hay un vídeo en reproducción. Reproduce unos segundos y vuelve a intentarlo.");
+      return;
+    }
   }
   if (!playing && mode === "mp3") {
     const anyStream = (st.items || []).some(
       (i) => i.kind === "manifest" || i.kind === "mse" || i.kind === "file"
-    );
-    if (!anyStream) {
+    ) || !!(st.yt && Object.values(st.yt).some((g) => g && g.segs && g.segs.length));
+    if (!anyStream && !(item0 && item0.kind !== "file")) {
       fail("No hay contenido del que extraer audio. Reproduce unos segundos y pulsa ⟳.");
       return;
     }
   }
 
-  const quality = currentQualityPayload();
-  const item = pickDownloadItem(st, quality, mode || "");
+  const quality = quality0;
+  const item = item0;
   if (!item) {
     fail(
       `No listo: ${diagnoseNoItem(st)}. Reproduce 3–5 s, pulsa ⟳ y prueba de nuevo.`
@@ -1615,47 +1656,55 @@ async function runDownload(item, quality, extra) {
 
   dlActive = true;
   downloadStartTs = Date.now();
+  dlGen += 1;
+  const myGen = dlGen;
   if (dlHideTimer) {
     clearTimeout(dlHideTimer);
     dlHideTimer = null;
   }
   clearEngineProgress();
+  const fname0 = filenameOverride();
+  const audioOnly0 = (extra && extra.audioOnly) || "";
+  engineSubBase = audioOnly0 === "mp3"
+    ? "Extrayendo audio → MP3"
+    : (fname0 || (item && item.name) || "");
   setDlBar({
     show: true,
     mode: "is-active",
     label: "Preparando descarga…",
     pct: 0,
-    sub: (extra && extra.audioOnly === "mp3") ? "Extrayendo audio → MP3" : "Ensamblando stream…",
+    sub: engineSubBase || "Ensamblando stream…",
     indeterminate: false
   });
   applyReadiness();
   restartStatePoll();
 
   const q = quality || currentQualityPayload();
-  const fname = filenameOverride();
-  const audioOnly = (extra && extra.audioOnly) || "";
+  const fname = fname0;
+  const audioOnly = audioOnly0;
   const pageTitle = (state && state.pageTitle) || ($("page-title") && $("page-title").textContent) || "";
   let res;
   // progreso del motor (storage.session) mientras ensambla
+  let enginePhase = true;
   const progTimer = setInterval(async () => {
-    if (!dlActive) { clearInterval(progTimer); return; }
+    if (!dlActive || myGen !== dlGen || !enginePhase) { clearInterval(progTimer); return; }
     try {
       const got = await chrome.storage.session.get("pc_progress");
       const p = got && got.pc_progress;
-      // Solo token de esta descarga (sin tope de 8s: un phase largo
-      // —p. ej. re-encode— no debe congelar la barra).
+      // Tras DOWNLOAD responde, trackProgress manda la barra (pollTimer).
+      if (!enginePhase || myGen !== dlGen || pollTimer) { clearInterval(progTimer); return; }
       if (p && (p.ts || 0) >= downloadStartTs) {
         setDlBar({
           show: true,
           mode: "is-active",
           label: p.phase || "Ensamblando…",
           pct: p.pct == null ? null : p.pct,
-          sub: (extra && extra.audioOnly === "mp3") ? "Extrayendo audio → MP3" : "",
+          sub: engineSubBase || "",
           indeterminate: p.pct == null
         });
       }
     } catch (e) { /* ignore */ }
-  }, 600);
+  }, 400);
   try {
     res = await sendBg({
       type: "DOWNLOAD",
@@ -1667,6 +1716,7 @@ async function runDownload(item, quality, extra) {
       pageTitle
     }, 3);
   } catch (e) {
+    enginePhase = false;
     clearInterval(progTimer);
     dlActive = false;
     try {
@@ -1683,6 +1733,7 @@ async function runDownload(item, quality, extra) {
     applyReadiness();
     return;
   }
+  enginePhase = false;
   clearInterval(progTimer);
 
   if (!res || !res.ok) {
