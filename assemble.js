@@ -1,14 +1,18 @@
 /* PlayCapture — ensamblaje HLS / DASH / MSE → blob descargable
  * Compartido por:
- *  - Chrome: documento offscreen (offscreen.html, marca __PC_ENGINE__)
+ *  - Chrome/Edge: pestaña motor oculta con offscreen.html (full APIs)
  *  - Firefox: scripts del event page (manifest.firefox.json)
- * Solo registra listener de mensajes si es el contexto motor (offscreen).
+ * Solo registra listener de mensajes si es el contexto motor (pestaña/offscreen/event page).
  */
 
 const liveBlobs = new Map(); // blobUrl -> blob
 
 async function fetchText(url, headers) {
-  const res = await fetch(url, { headers: headers || {}, credentials: "include" });
+  const res = await fetch(url, {
+    headers: headers || {},
+    credentials: "include",
+    signal: AbortSignal.timeout(30000)
+  });
   if (!res.ok) throw new Error(`HTTP ${res.status} al obtener ${shortUrl(url)}`);
   return res.text();
 }
@@ -34,7 +38,13 @@ function mergeFetchHeaders(extra, pageUrl) {
 async function fetchBytes(url, range, extraHeaders) {
   const headers = mergeFetchHeaders(extraHeaders);
   if (range) headers.Range = range;
-  const res = await fetch(url, { headers, credentials: "include" });
+  // Con Range el body es pequeño; sin Range puede ser el vídeo completo (decenas de MB)
+  const timeoutMs = range ? 45000 : 180000;
+  const res = await fetch(url, {
+    headers,
+    credentials: "include",
+    signal: AbortSignal.timeout(timeoutMs)
+  });
   if (!res.ok && res.status !== 206) {
     const err = new Error(`HTTP ${res.status} al obtener ${shortUrl(url)}`);
     err.status = res.status;

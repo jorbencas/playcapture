@@ -29,8 +29,19 @@
     };
   }
 
+  // Recorre también shadow DOM abierto (p. ej. el reproductor de ok.ru monta
+  // los <video> dentro de vk-video-player → div.shadow-root-container).
   function allVideos() {
-    return Array.from(document.querySelectorAll("video"));
+    const out = [];
+    const walk = (root, depth) => {
+      if (!root || depth > 30 || !root.querySelectorAll) return;
+      for (const v of root.querySelectorAll("video")) out.push(v);
+      for (const el of root.querySelectorAll("*")) {
+        if (el.shadowRoot) walk(el.shadowRoot, depth + 1);
+      }
+    };
+    walk(document, 0);
+    return out;
   }
 
   function pickPrimary() {
@@ -115,7 +126,10 @@
     "waiting",
     "canplay"
   ];
+  const watched = new WeakSet();
   function watch(v) {
+    if (watched.has(v)) return;
+    watched.add(v);
     for (const ev of events) {
       v.addEventListener(
         ev,
@@ -170,6 +184,8 @@
 
   // latido: confirmar que el vídeo sigue avanzando (y refrescar si hay varios)
   setInterval(() => {
+    // los <video> dentro de shadow DOM no llegan por MutationObserver
+    allVideos().forEach(watch);
     const v = pickPrimary();
     if (v && !v.paused) scheduleSend();
     else if (v && v.currentSrc && v.currentSrc !== lastPrimarySrc) scheduleSend("src");

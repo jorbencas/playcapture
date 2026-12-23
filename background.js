@@ -8,6 +8,9 @@ const MAX_ITEMS = 400;
 const SEGMENT_MAX_BYTES = 5 * 1024 * 1024; // <5 MB sin extensión => chunk, no archivo
 const YT_MIN_SEGS = 3; // mín. fragmentos videoplayback para ofrecer ensamblado
 const YT_COOLDOWN_MS = 8000; // auto-descarga al pausar: una vez por ventana
+// Recursos estáticos: jamás llevan media por Content-Type; no merece la pena
+// registrarlos para decidir en onHeadersReceived.
+const STATIC_REQ_TYPES = new Set(["image", "stylesheet", "script", "font"]);
 
 const DEFAULT_SETTINGS = {
   filenamePrefix: "",
@@ -303,7 +306,11 @@ chrome.webRequest.onBeforeRequest.addListener(
     // También registrar URLs sin extensión que puedan ser chunks MSE/media:
     // si no, onHeadersReceived nunca llega a noteYtChunk / clasificación por CT.
     const potential = !kind && isPotentialMediaUrl(details.url);
-    if (!kind && !potential) return;
+    // Además, registrar el resto de peticiones (xhr/fetch, media, other…)
+    // aunque la URL no dé pistas, para decidir por Content-Type en
+    // onHeadersReceived (p. ej. ok.ru sirve el MPD en `/?…&ct=6` y los
+    // vídeos en `/?…&ct=11`, sin extensión alguna).
+    if (!kind && !potential && STATIC_REQ_TYPES.has(details.type)) return;
     // Candidatos claros a chunk MSE (range=/googlevideo): NO pre-registrar como
     // segment/file; onHeadersReceived los mandará a noteYtChunk (agrupa en state.yt).
     const isMseCandidate =
@@ -403,6 +410,17 @@ chrome.webRequest.onHeadersReceived.addListener(
       return;
     }
 
+    // Lecturas por rangos de un archivo mayor sin extensión (p. ej. ok.ru
+    // `…&bytes=0-3803`, CT video/mp4): no crear un ítem por cada rango;
+    // el manifiesto capturado por Content-Type cubre la descarga completa.
+    if (
+      !kind &&
+      (ctBase.startsWith("video/") || ctBase.startsWith("audio/")) &&
+      /[?&](bytes|range)=\d+-/i.test(meta.url)
+    ) {
+      return;
+    }
+
     // sin extensión útil: decidir por content-type y tamaño
     if (!kind && (ctBase.startsWith("video/") || ctBase.startsWith("audio/"))) {
       kind = size >= SEGMENT_MAX_BYTES || !size ? "file" : "segment";
@@ -438,6 +456,15 @@ chrome.webRequest.onHeadersReceived.addListener(
   },
   { urls: ["<all_urls>"] },
   ["responseHeaders"]
+);
+
+// Peticiones que nunca llegan a onHeadersReceived (errores de red,
+// canceladas): librar reqMeta para que no crezca sin límite.
+chrome.webRequest.onErrorOccurred.addListener(
+  (details) => {
+    reqMeta.delete(details.requestId);
+  },
+  { urls: ["<all_urls>"] }
 );
 
 // ───────────────────────── mensajes ─────────────────────────
@@ -1115,95 +1142,6 @@ async function runAssembleDirect(job) {
   return fn(job);
 }
 
-async function ensureOffscreen() {
-  if (!chrome.offscreen || typeof chrome.offscreen.createDocument !== "function") {
-    throw new Error("chrome.offscreen no disponible");
-  }
-  try {
-    if (typeof chrome.runtime.getContexts === "function") {
-      const contexts = await chrome.runtime.getContexts({
-        contextTypes: ["OFFSCREEN_DOCUMENT"]
-      });
-      if (contexts.length > 0) return;
-    }
-    await chrome.offscreen.createDocument({
-      url: "offscreen.html",
-      reasons: ["BLOBS"],
-      justification: "Ensamblar streams HLS/DASH/MSE en un blob descargable"
-    });
-  } catch (e) {
-    if (!/already exists|Only a single offscreen/i.test(String(e && e.message))) {
-      throw e;
-    }
-  }
-}
-
-async function pingOffscreen(timeoutMs = 4000) {
-  const deadline = Date.now() + timeoutMs;
-  let lastErr = null;
-  while (Date.now() < deadline) {
-    try {
-      const res = await chrome.runtime.sendMessage({ target: "offscreen", type: "PING" });
-      if (res && res.ok) return true;
-      lastErr = new Error((res && res.error) || "PING sin ok");
-    } catch (e) {
-      lastErr = e;
-      if (!isConnectionError(e)) return false;
-    }
-    await new Promise((r) => setTimeout(r, 120));
-  }
-  throw lastErr || new Error("Motor offscreen no respondió (PING)");
-}
-
-async function recreateOffscreen() {
-  try {
-    if (chrome.offscreen && typeof chrome.offscreen.closeDocument === "function") {
-      await chrome.offscreen.closeDocument();
-    }
-  } catch (e) { /* no había */ }
-  try {
-    await chrome.offscreen.createDocument({
-      url: "offscreen.html",
-      reasons: ["BLOBS"],
-      justification: "Ensamblar streams HLS/DASH/MSE en un blob descargable"
-    });
-  } catch (e) {
-    if (!/already exists|Only a single offscreen/i.test(String(e && e.message))) {
-      throw e;
-    }
-  }
-}
-
-async function sendToOffscreen(job, attempts = 6) {
-  let lastErr = null;
-  for (let i = 0; i < attempts; i++) {
-    try {
-      const res = await chrome.runtime.sendMessage({ target: "offscreen", ...job });
-      if (res && res.ok) return res;
-      if (res && res.error) {
-        // error de lógica del ensamblador (no de conexión): no reintentar
-        if (!isConnectionError(new Error(res.error))) {
-          throw new Error(res.error);
-        }
-        lastErr = new Error(res.error);
-      } else {
-        lastErr = new Error("Respuesta vacía del motor offscreen");
-      }
-    } catch (e) {
-      if (!isConnectionError(e)) throw e;
-      lastErr = e;
-      if (i === Math.floor(attempts / 2)) {
-        try {
-          await recreateOffscreen();
-          await pingOffscreen(3000);
-        } catch (e2) { /* seguimos reintentando */ }
-      }
-    }
-    await new Promise((r) => setTimeout(r, 150 * (i + 1)));
-  }
-  throw lastErr || new Error("Could not establish connection. Receiving end does not exist.");
-}
-
 async function waitForExtensionPage(url, timeoutMs = 8000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -1267,35 +1205,17 @@ async function runAssembly(job) {
     } catch (e) {
       // error de lógica del ensamblador (playlist inválida, etc.): no enmascarar
       if (!isConnectionError(e) && !/Ensamblador no disponible/i.test(String(e && e.message))) {
-        // solo caer a offscreen/pestaña si el fallo es de contexto, no del job
+        // solo caer a pestaña motor si el fallo es de contexto, no del job
         const msg = String((e && e.message) || e);
         if (!/createObjectURL|URL is not a function|blob/i.test(msg)) throw e;
       }
-      console.warn("PlayCapture: ensamblaje directo falló, pruebo offscreen/pestaña", e);
+      console.warn("PlayCapture: ensamblaje directo falló, pruebo pestaña motor", e);
     }
   }
-  // 2) Chrome: documento offscreen (esperar PING antes del job)
-  if (chrome.offscreen && typeof chrome.offscreen.createDocument === "function") {
-    try {
-      await ensureOffscreen();
-      try {
-        await pingOffscreen(4000);
-      } catch (e) {
-        await recreateOffscreen();
-        await pingOffscreen(4000);
-      }
-      return await sendToOffscreen(job);
-    } catch (e) {
-      // Error de lógica del ensamblador (sendToOffscreen ya lo lanzó limpio):
-      // NO intentar pestaña motor (enmascararía el error con timeout).
-      if (!isConnectionError(e)) {
-        const msg = String((e && e.message) || e);
-        if (!/chrome\.offscreen|no disponible|PING|offscreen/i.test(msg)) throw e;
-      }
-      console.warn("PlayCapture: offscreen falló, pruebo pestaña motor", e);
-    }
-  }
-  // 3) Firefox sin offscreen: pestaña oculta con offscreen.html
+  // 2) Chrome/Edge: pestaña motor oculta con offscreen.html.
+  //    El documento offscreen SOLO expone chrome.runtime (sin downloads/storage)
+  //    y el SW no tiene URL.createObjectURL → el blob no se puede descargar desde
+  //    allí. La misma página abierta como pestaña sí tiene todas las APIs.
   return sendToEngineTab(job);
 }
 

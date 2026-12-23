@@ -4,7 +4,7 @@
 [![Firefox](https://img.shields.io/badge/Firefox-115%2B-FF7139?style=for-the-badge&logo=firefoxbrowser&logoColor=white)](https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions)
 [![Edge](https://img.shields.io/badge/Edge-116%2B-0078D4?style=for-the-badge&logo=microsoftedge&logoColor=white)](https://developer.microsoft.com/en-us/microsoft-edge/extensions/)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-1A73E8?style=for-the-badge&logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/develop/concepts/manifest-v3)
-[![Version](https://img.shields.io/badge/version-1.4.15-blue?style=for-the-badge)](https://github.com/jorbencas/playcapture)
+[![Version](https://img.shields.io/badge/version-1.4.16-blue?style=for-the-badge)](https://github.com/jorbencas/playcapture)
 [![License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)](LICENSE)
 [![Repo](https://img.shields.io/badge/GitHub-jorbencas%2Fplaycapture-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/jorbencas/playcapture)
 
@@ -125,10 +125,10 @@ Los ajustes se guardan en `chrome.storage.sync` (se sincronizan con tu perfil de
 
 ## Comportamiento interno
 
-1. **Detección de red** — `chrome.webRequest` clasifica cada petición de la pestaña por extensión (`.m3u8`, `.mpd`, `.mp4`, `.vtt`, `.ts`…) o, si no la tiene, por `Content-Type` y `Content-Length`. Los chunks MSE/YouTube se agrupan por `itag`/id. El estado se guarda en `chrome.storage.session` por pestaña y se limpia al navegar o cerrarla.
-2. **Vídeo en reproducción** — `content.js` rastrea los `<video>` (todos los frames) y envía al *service worker* cuál reproduce, su tamaño en píxeles y el motivo de pausa.
+1. **Detección de red** — `chrome.webRequest` clasifica cada petición de la pestaña por extensión (`.m3u8`, `.mpd`, `.mp4`, `.vtt`, `.ts`…) o, si no la tiene, por `Content-Type` y `Content-Length`. También registra peticiones **sin extensión** en la URL (CDN con query, p. ej. `/?…&ct=6`) para decidir por CT; las lecturas por `bytes=` de un archivo mayor no crean ítems basura. Los chunks MSE/YouTube se agrupan por `itag`/id. El estado se guarda en `chrome.storage.session` por pestaña y se limpia al navegar o cerrarla.
+2. **Vídeo en reproducción** — `content.js` rastrea los `<video>` (todos los frames, **incluido shadow DOM abierto** de reproductores embebidos) y envía al *service worker* cuál reproduce, su tamaño en píxeles y el motivo de pausa.
 3. **Descarga directa** — `chrome.downloads.download(url)`: el navegador usa sus cookies de ese dominio; el nombre aplica prefijo y subcarpeta de Opciones.
-4. **Descarga de streams** — el *service worker* MV3 de Chrome no puede crear `URL.createObjectURL`, así que un documento **offscreen** ensambla el stream en un `Blob` y lo pasa a `chrome.downloads`. Antes de enviar el trabajo se hace un **PING** al motor (evita el error *Receiving end does not exist*) con reintentos. En **Firefox** (sin `offscreen`) se usa el *event page* con `assemble.js`, o una pestaña oculta de respaldo:
+4. **Descarga de streams** — el *service worker* MV3 de Chrome no puede crear `URL.createObjectURL`, y el documento **offscreen** solo expone `chrome.runtime` (sin `downloads`/`storage`). Por eso el ensamblaje corre en una **pestaña motor oculta** con `offscreen.html` (mismo origen, APIs completas): arma el `Blob`, llama a `chrome.downloads.download` en su propio contexto y la pestaña se cierra al completar. En **Firefox** se usa el *event page* con `assemble.js`, o una pestaña oculta de respaldo:
    - **HLS**: variante del master según **Calidad** (o la más alta con audio) → segmentos (`#EXT-X-MAP`, `#EXT-X-BYTERANGE`, AES-128, discontinuidades) → TS o fMP4. Si la variante no incluye audio y hay `#EXT-X-MEDIA:TYPE=AUDIO`, se descarga la pista de audio y se **muxea**.
    - **DASH**: se eligen **mejor vídeo** (≤ altura elegida) **+ mejor audio** (adaptationSets distintos) y se **muxean**.
    - **MSE**: fragmentos ordenados por rango `bytes=`. Si hay grupo de audio relacionado (mismo `id` en YouTube), se **muxea**.
@@ -158,13 +158,14 @@ Los ajustes se guardan en `chrome.storage.sync` (se sincronizan con tu perfil de
 | *Nombre raro en la descarga* | Por defecto usa el **título de la pestaña** (lo del popup). Puedes cambiar prefijo/subcarpeta en Opciones. |
 | *Descargar este vídeo* desactivado con *stream en memoria* | Reproduce 5–10 s y pulsa ⟳ (suelen faltar fragmentos o manifiesto). |
 | *HTTP 403/404 al obtener…* | Enlace firmado caducado: vuelve a reproducir y descarga enseguida. Si es 403 masivo, reintenta (v1.4.15 fija Referer/Origin con DNR). |
-| *Could not establish connection…* | Recarga ↻ la extensión y comprueba **v1.4.15+** en el popup. El motor se carga con `engine-init.js` (el CSP de MV3 bloquea scripts inline). |
+| *Could not establish connection…* | Recarga ↻ la extensión y comprueba **v1.4.16+** en el popup. El motor se carga con `engine-init.js` (el CSP de MV3 bloquea scripts inline). |
 | *El botón no hace nada / error parpadea* | Recarga la pestaña **F5** y la extensión ↻. El polling no borra errores/progreso de descarga; si sigue, mira la consola del SW (`chrome://extensions` → Service Worker). |
 | *Popup cerrado a mitad de descarga* | Vuelve a abrir el popup: retoma la barra (`pc_dl_job`). Si no, F5 + ↻. |
 | *Sin representaciones en el MPD* | Reproduce 3–5 s, pulsa ⟳; prueba otro stream de la lista. El parser busca Representation en cualquier anidado/periodo. |
 | *mux ffmpeg.wasm falló* | Primera carga del core (~31 MB) puede tardar; si `libx264` falla, reintenta (hay fallback a `-c copy`). Si sigue, 2 archivos por separado. |
 | *Demasiados segmentos fallidos* | CDN inestable o URLs de corta vida; reintenta. |
 | *Grupo MSE expirado* | Vuelve a reproducir unos segundos y descarga de nuevo. |
+| *Vídeo sin manifiesto en la URL* | Reproduce 2–4 s: el manifiesto se captura por `Content-Type` aunque la URL no tenga `.mpd`/`.m3u8` (CDN con query `?ct=…` o similar). Si el `<video>` va en shadow DOM (reproductores embebidos), también se detecta; si no aparece, ⟳ y vuelve a reproducir. |
 | La extensión no aparece en `chrome://extensions` | Elige la carpeta que **contiene** `manifest.json`, no un nivel superior. |
 | Los cambios no se aplican | Recarga ↻ la extensión en `chrome://extensions`. |
 | Badge siempre vacío | Prueba en una web `https` normal; Plex local o `file://` pueden no exponer tráfico. |
@@ -175,15 +176,15 @@ Los ajustes se guardan en `chrome.storage.sync` (se sincronizan con tu perfil de
 
 ```
 playcapture/
-├── manifest.json           Chrome/Edge MV3 (service worker + offscreen)
+├── manifest.json           Chrome/Edge MV3 (service worker)
 ├── manifest.firefox.json   Firefox MV3 (scripts + gecko id; copiar a manifest.json)
 ├── background.js           service worker / event page: detección + descargas
-├── content.js              rastreo de <video> (todos los frames)
+├── content.js              rastreo de <video> (frames + shadow DOM)
 ├── assemble.js             ensamblaje HLS/DASH/MSE → blob + mux ffmpeg.wasm
 ├── engine-init.js          marca __PC_ENGINE__ (CSP MV3 prohíbe inline)
 ├── ffmpeg/                 ffmpeg.wasm core (ESM, local; ~31 MB)
 ├── lib/ffmpeg/             wrapper @ffmpeg/ffmpeg (ESM)
-├── offscreen.html          motor de blobs (Chrome offscreen / pestaña FF)
+├── offscreen.html          motor de ensamblaje (pestaña oculta Chrome/Edge / FF)
 ├── popup/                  interfaz (HTML / CSS / JS)
 ├── options/                página de opciones
 ├── icons/                  PNG 16 · 48 · 128
